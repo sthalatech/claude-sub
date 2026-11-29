@@ -10,6 +10,8 @@ User=@LOGIN_USER@
 Group=@LOGIN_GROUP@
 StateDirectory=claude-sub@SFX@
 Environment=CLAUDE_SUB_STATE=/var/lib/claude-sub@SFX@
+EnvironmentFile=-/etc/claude-sub/infisical.env
+Environment=INFISICAL_SECRET_NAME=@SECRET_NAME@
 ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do curl -fsS -o /dev/null -H "X-Exedev-Userid: claude-sub" @SHELLEY_URL@/api/models && exit 0; sleep 2; done; exit 1'
 ExecStart=/usr/local/bin/claude-sub register -shelley @SHELLEY_URL@ -display "@DISPLAY@" -endpoint http://127.0.0.1:@PORT@/v1/messages
 Restart=on-failure

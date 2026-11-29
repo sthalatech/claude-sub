@@ -69,7 +69,16 @@ func runServe(args []string) error {
 			log.Printf("vault push failed: %v", err)
 		case status == "pushed":
 			log.Printf("vault: tokens published")
+		case status == "pulled":
+			log.Printf("vault: adopted a fresher login from another VM")
 		}
+	}
+
+	if v != nil {
+		// Sync is freshness-aware: before a refresh it adopts a login another
+		// VM already refreshed; after one it publishes ours.
+		store.beforeRefresh = publish
+		store.afterRefresh = publish
 	}
 
 	proxy := &proxyHandler{store: store, upstream: *upstream, ua: *ua}

@@ -27,7 +27,12 @@ func runRegister(args []string) error {
 	maxTokens := fs.Int64("max-tokens", 200000, "context window recorded in Shelley")
 	_ = fs.Parse(args)
 
-	store, err := NewStore(stateDir(nil, *state))
+	dir := stateDir(nil, *state)
+	if v, err := openVault("", dir); err == nil && v != nil {
+		_, _ = v.Restore() // adopt a fresher login before touching tokens
+		defer func() { _, _ = v.Sync(false) }()
+	}
+	store, err := NewStore(dir)
 	if err != nil {
 		return err
 	}

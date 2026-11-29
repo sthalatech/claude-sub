@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeInfisical implements the few endpoints the vault uses.
@@ -147,5 +148,73 @@ func TestInfisicalProjectParamDialect(t *testing.T) {
 	}
 	if !gotBody {
 		t.Error("write did not send projectId")
+	}
+}
+
+func stateWith(exp string) string {
+	return `{"access_token":"a-` + exp + `","refresh_token":"r-` + exp + `","expires_at":"` + exp + `"}`
+}
+
+// Stale VMs must never overwrite a fresher login in the vault; they adopt it.
+func TestInfisicalSyncPrefersFresherTokens(t *testing.T) {
+	srv, secrets := fakeInfisical(t, "")
+	t.Setenv("INFISICAL_URL", srv.URL)
+	t.Setenv("INFISICAL_PROJECT_ID", "p")
+
+	fresh, stale := stateWith("2026-11-29T19:00:00Z"), stateWith("2026-11-27T13:00:00Z")
+
+	a := t.TempDir()
+	os.WriteFile(filepath.Join(a, "state.json"), []byte(fresh), 0o600)
+	va, _ := openVault("", a)
+	if s, err := va.Sync(false); err != nil || s != "pushed" {
+		t.Fatalf("fresh push = %q, %v", s, err)
+	}
+
+	b := t.TempDir()
+	os.WriteFile(filepath.Join(b, "state.json"), []byte(stale), 0o600)
+	vb, _ := openVault("", b)
+	if s, err := vb.Sync(false); err != nil || s != "pulled" {
+		t.Fatalf("stale sync = %q, %v", s, err)
+	}
+	if secrets["state_json"] != fresh {
+		t.Fatal("stale VM overwrote the vault")
+	}
+	if got, _ := os.ReadFile(filepath.Join(b, "state.json")); string(got) != fresh {
+		t.Fatalf("stale VM did not adopt the vault login: %s", got)
+	}
+
+	// Restore also replaces an older local login.
+	c := t.TempDir()
+	os.WriteFile(filepath.Join(c, "state.json"), []byte(stale), 0o600)
+	vc, _ := openVault("", c)
+	if done, err := vc.Restore(); err != nil || !done {
+		t.Fatalf("restore over stale = %v, %v", done, err)
+	}
+	// A newer local login is pushed, not replaced.
+	newer := stateWith("2026-11-30T01:00:00Z")
+	os.WriteFile(filepath.Join(c, "state.json"), []byte(newer), 0o600)
+	if done, _ := vc.Restore(); done {
+		t.Fatal("restore replaced a newer local login")
+	}
+	if s, _ := vc.Sync(false); s != "pushed" || secrets["state_json"] != newer {
+		t.Fatalf("newer sync = %q", s)
+	}
+}
+
+// The running server picks up tokens another process wrote to state.json.
+func TestStoreReloadsChangedStateFile(t *testing.T) {
+	d := t.TempDir()
+	os.WriteFile(filepath.Join(d, "state.json"), []byte(stateWith("2026-11-27T13:00:00Z")), 0o600)
+	s, err := NewStore(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(d, "state.json")
+	os.WriteFile(p, []byte(stateWith("2099-01-01T00:00:00Z")), 0o600)
+	future := time.Now().Add(time.Minute)
+	os.Chtimes(p, future, future)
+	s.reloadIfChanged()
+	if got := s.Snapshot().AccessToken; got != "a-2099-01-01T00:00:00Z" {
+		t.Fatalf("store kept %q", got)
 	}
 }

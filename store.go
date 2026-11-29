@@ -36,6 +36,15 @@ type Store struct {
 
 	lastImportCheck time.Time
 	importStamp     time.Time
+
+	// stateMod is state.json's mtime when last loaded or saved; another
+	// process (vault-sync) replacing the file makes the server reload it.
+	stateMod time.Time
+	// beforeRefresh/afterRefresh let serve sync with the shared vault so a VM
+	// adopts a login another VM already refreshed instead of reusing a stale
+	// refresh token, and publishes its own refreshes immediately.
+	beforeRefresh func()
+	afterRefresh  func()
 }
 
 func NewStore(dir string) (*Store, error) {
@@ -69,7 +78,24 @@ func (s *Store) load() error {
 		return fmt.Errorf("parse %s: %w", s.statePath(), err)
 	}
 	s.toks = t
+	if fi, err := os.Stat(s.statePath()); err == nil {
+		s.stateMod = fi.ModTime()
+	}
 	return nil
+}
+
+// reloadIfChanged re-reads state.json when another process replaced it.
+func (s *Store) reloadIfChanged() {
+	fi, err := os.Stat(s.statePath())
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if fi.ModTime().Equal(s.stateMod) {
+		return
+	}
+	_ = s.load()
 }
 
 func (s *Store) saveLocked() error {
@@ -82,7 +108,13 @@ func (s *Store) saveLocked() error {
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.statePath())
+	if err := os.Rename(tmp, s.statePath()); err != nil {
+		return err
+	}
+	if fi, err := os.Stat(s.statePath()); err == nil {
+		s.stateMod = fi.ModTime()
+	}
+	return nil
 }
 
 func (s *Store) loadOrCreateProxyToken() error {

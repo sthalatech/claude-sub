@@ -214,19 +214,42 @@ func (v *infisicalVault) ensureFolder() error {
 	return nil
 }
 
-func (v *infisicalVault) Restore() (bool, error) {
-	if b, err := os.ReadFile(v.statePath); err == nil && len(bytes.TrimSpace(b)) > 2 {
-		return false, nil
+// fresher reports whether login a is newer than b: the later access-token
+// expiry wins (it was refreshed more recently), then the later updated_at.
+// Unparseable or empty state is never fresher than a valid one.
+func fresher(a, b string) bool {
+	var ta, tb Tokens
+	okA := len(strings.TrimSpace(a)) > 2 && json.Unmarshal([]byte(a), &ta) == nil && (ta.AccessToken != "" || ta.RefreshToken != "")
+	okB := len(strings.TrimSpace(b)) > 2 && json.Unmarshal([]byte(b), &tb) == nil && (tb.AccessToken != "" || tb.RefreshToken != "")
+	switch {
+	case !okA:
+		return false
+	case !okB:
+		return true
+	case !ta.ExpiresAt.Equal(tb.ExpiresAt):
+		return ta.ExpiresAt.After(tb.ExpiresAt)
+	default:
+		return ta.UpdatedAt.After(tb.UpdatedAt)
 	}
-	val, err := v.read()
-	if err != nil || len(strings.TrimSpace(val)) < 2 {
-		return false, err
-	}
+}
+
+func (v *infisicalVault) adopt(val string) error {
 	tmp := v.statePath + ".tmp"
 	if err := os.WriteFile(tmp, []byte(val), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, v.statePath)
+}
+
+// Restore seeds the state dir from the vault when it has no login yet or the
+// vault holds a fresher one.
+func (v *infisicalVault) Restore() (bool, error) {
+	local, _ := os.ReadFile(v.statePath)
+	val, err := v.read()
+	if err != nil || !fresher(val, string(local)) {
 		return false, err
 	}
-	return true, os.Rename(tmp, v.statePath)
+	return true, v.adopt(val)
 }
 
 func (v *infisicalVault) Sync(dryRun bool) (string, error) {
@@ -240,6 +263,12 @@ func (v *infisicalVault) Sync(dryRun bool) (string, error) {
 	}
 	if cur == string(b) {
 		return "unchanged", nil
+	}
+	if fresher(cur, string(b)) {
+		if dryRun {
+			return "would pull", nil
+		}
+		return "pulled", v.adopt(cur)
 	}
 	if dryRun {
 		return "would push", nil

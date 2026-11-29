@@ -304,6 +304,7 @@ func (s *Store) Access(ctx context.Context) (string, error) {
 	if _, err := s.ImportFromClaudeCode(false); err != nil {
 		return "", err
 	}
+	s.reloadIfChanged()
 
 	s.mu.Lock()
 	t := s.toks
@@ -312,10 +313,26 @@ func (s *Store) Access(ctx context.Context) (string, error) {
 	if t.AccessToken != "" && time.Until(t.ExpiresAt) > 2*time.Minute {
 		return t.AccessToken, nil
 	}
+	// Another VM may already have refreshed this login (refresh tokens
+	// rotate, so reusing ours could fail or revoke it): adopt the vault's copy.
+	if s.beforeRefresh != nil {
+		s.beforeRefresh()
+		s.reloadIfChanged()
+		s.mu.Lock()
+		t = s.toks
+		s.mu.Unlock()
+		if t.AccessToken != "" && time.Until(t.ExpiresAt) > 2*time.Minute {
+			return t.AccessToken, nil
+		}
+	}
 	if t.RefreshToken == "" {
 		return "", errNotLoggedIn
 	}
-	return s.refresh(ctx)
+	tok, err := s.refresh(ctx)
+	if err == nil && s.afterRefresh != nil {
+		s.afterRefresh()
+	}
+	return tok, err
 }
 
 func (s *Store) refresh(ctx context.Context) (string, error) {
