@@ -17,7 +17,8 @@
 #   /claude-sub/v2/state_json   Claude login (written/refreshed by claude-sub)
 #   /claude-sub/v2/state_json_personal  personal Claude login (sign in once on any VM at :8789)
 #   /vm-defaults/GH_TOKEN    GitHub PAT
-#   /vm-defaults/OLLAMA_API_KEY  Ollama Cloud key (models: ollama-models.json)
+#   /vm-defaults/OLLAMA_API_KEY  Ollama Cloud key, used once to create the exe.dev 'ollama'
+#                                LLM integration (not read by this script)
 set -eu
 
 INFISICAL_URL=${INFISICAL_URL:-https://infisical.int.exe.xyz}
@@ -65,17 +66,22 @@ echo "setup: personal Claude account (second instance, port 8789)"
 $SUDO env CLAUDE_SUB_INSTANCE=personal CLAUDE_SUB_PORT=8789 CLAUDE_SUB_DISPLAY="Claude Opus (personal)" \
 	sh "$DIR/install.sh" --infisical || echo "    personal instance failed (continuing)" >&2
 
-echo "setup: Ollama models"
-if OLLAMA_API_KEY=$(/usr/local/bin/vm-secret OLLAMA_API_KEY) && [ -n "$OLLAMA_API_KEY" ]; then
-	export OLLAMA_API_KEY
-	for i in $(seq 1 60); do
-		curl -fsS -o /dev/null -H "X-Exedev-Userid: claude-sub" "${CLAUDE_SUB_SHELLEY:-http://127.0.0.1:9999}/api/models" && break
-		sleep 2
+echo "setup: Ollama models (now via the exe.dev 'ollama' LLM integration)"
+# Ollama Cloud and OpenCode Go are exe.dev LLM integrations ('ollama',
+# 'opencode-go') attached to auto:all; Shelley discovers them through
+# reflection, and no key reaches the VM. Remove the per-VM custom models older
+# versions of this script registered, so they don't show up twice.
+SHELLEY_API=${CLAUDE_SUB_SHELLEY:-http://127.0.0.1:9999}
+if curl -fsS -o "$WORK/custom-models.json" -H "X-Exedev-Userid: claude-sub" "$SHELLEY_API/api/custom-models" 2>/dev/null; then
+	for id in $(python3 -c 'import json,sys
+for m in json.load(open(sys.argv[1])):
+    if m.get("endpoint") == "https://ollama.com/v1": print(m["model_id"])' "$WORK/custom-models.json" 2>/dev/null); do
+		curl -fsS -o /dev/null -X DELETE -H "X-Exedev-Userid: claude-sub" "$SHELLEY_API/api/custom-models/$id" \
+			&& echo "    removed legacy model $id" || echo "    could not remove $id (continuing)" >&2
 	done
-	/usr/local/bin/claude-sub register-openai -shelley "${CLAUDE_SUB_SHELLEY:-http://127.0.0.1:9999}" \
-		-endpoint https://ollama.com/v1 -models "$DIR/ollama-models.json" || echo "    ollama registration failed (continuing)" >&2
+	curl -fsS -o /dev/null -X POST -H "X-Exedev-Userid: claude-sub" "$SHELLEY_API/api/models/refresh" 2>/dev/null || true
 else
-	echo "    could not read /vm-defaults/OLLAMA_API_KEY" >&2
+	echo "    Shelley not reachable; skipped legacy Ollama cleanup" >&2
 fi
 
 echo "setup: GitHub PAT"

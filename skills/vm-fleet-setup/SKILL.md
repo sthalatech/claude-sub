@@ -17,10 +17,18 @@ all VMs. Edit the repo; never hand-configure a single VM and call it done.
 - `setup-infisical.sh` installs, in order: `/etc/claude-sub/infisical.env`,
   `vm-secret` + `vm-git-credential`, claude-sub org instance (port 8788,
   secret `/claude-sub/v2/state_json`), personal instance (8789,
-  `state_json_personal`), Ollama models, VM-to-VM ssh (`exe-ssh-agent.service`
-  exposes the `exe` integration's ssh-agent; `~/.ssh/config` uses it for
-  `exe.dev` and `*.exe.xyz`) (`ollama-models.json` via
-  `claude-sub register-openai`), GitHub PAT, Shelley skills (`skills/*`).
+  `state_json_personal`), cleanup of legacy per-VM Ollama models, VM-to-VM ssh
+  (`exe-ssh-agent.service` exposes the `exe` integration's ssh-agent;
+  `~/.ssh/config` uses it for `exe.dev` and `*.exe.xyz`), GitHub PAT, Shelley
+  skills (`skills/*`).
+- Non-Claude model providers are **exe.dev LLM integrations**, not script
+  steps: `ollama` (Ollama Cloud) and `opencode-go` (OpenCode Go), both
+  attached to `auto:all`. Keys live in the integration, never on the VM.
+  Shelley discovers them through reflection (`POST /api/models/refresh` on
+  `127.0.0.1:9999` with `X-Exedev-Userid: claude-sub`, or "Add / Remove
+  Models..." then Refresh). Only Claude subscriptions still need claude-sub:
+  the LLM integration has no Claude Pro/Max source.
+- Read the registered setup script: `curl -s -X POST https://exe.int.exe.xyz/exec -d 'defaults read dev.exe new.setup-script'`.
 - Secrets live in self-hosted Infisical (project `27479f9b-14ec-4fe5-bbe7-98416cf4554a`,
   env `prod`), reached at `https://infisical.int.exe.xyz` through an exe.dev
   peer integration that injects auth. No credential on the VM.
@@ -28,23 +36,27 @@ all VMs. Edit the repo; never hand-configure a single VM and call it done.
 - The repo is checked out on coder-darkstore at `~/claude-sub`. Git pushes work
   on any VM via the PAT helper.
 
-## Add an OpenAI-compatible provider (OpenRouter, Groq, DeepSeek, ...)
+## Add a model provider (OpenRouter, Groq, DeepSeek, ...)
 
-1. Ask the user to put the key in Infisical at `/vm-defaults/<NAME>_API_KEY`
-   (prod), or write it via the Infisical API if you have write access. Never
-   commit keys.
-2. Add `<name>-models.json`:
-   `[{"display_name": "Model X (Provider)", "model_name": "upstream-id", "max_tokens": 200000}]`
-3. In `setup-infisical.sh`, before `echo "setup: GitHub PAT"`, copy the Ollama block:
+Use an exe.dev LLM integration, not `setup-infisical.sh`. It reaches every
+VM at once, existing ones included, and the key never lands on a VM.
+Docs: https://exe.dev/docs/integrations-llm.md
+
+1. Keep the key in Infisical at `/vm-defaults/<NAME>_API_KEY` (prod) as the
+   record. Never commit keys.
+2. Create the integration through the exe integration (no ssh needed). The
+   key is read from Infisical and never echoed:
    ```sh
-   if KEY=$(/usr/local/bin/vm-secret OPENROUTER_API_KEY) && [ -n "$KEY" ]; then
-       OPENROUTER_API_KEY=$KEY /usr/local/bin/claude-sub register-openai \
-           -endpoint https://openrouter.ai/api/v1 -key-env OPENROUTER_API_KEY \
-           -models "$DIR/openrouter-models.json" || echo "    openrouter failed" >&2
-   fi
+   K=$(/usr/local/bin/vm-secret OPENROUTER_API_KEY)
+   curl -s -X POST https://exe.int.exe.xyz/exec --data-binary \
+     "integrations add llm --name openrouter --custom-provider=openrouter=https://openrouter.ai/api/v1 --custom-provider-api=openai_chat --bearer=$K --anthropic=disabled --openai=disabled --fireworks=disabled --xai=disabled --google=disabled --deepgram=disabled --attach auto:all" | sed "s/$K/***/g"
    ```
-   `register-openai` skips models already registered (same endpoint, model, name).
-4. Test on this VM (below), then push.
+   APIs: `openai_chat`, `openai_responses`, `anthropic_messages`,
+   `openai_embeddings` (repeat the flag). Use `--header=Name:value` for extra
+   or non-bearer auth. **Disable every managed provider**, or the
+   integration also serves exe.dev's managed models and Shelley lists them twice.
+3. Check: `curl -s https://openrouter.int.exe.xyz/v1/models`, then refresh
+   Shelley's models.
 
 Another Claude subscription = another claude-sub instance:
 `$SUDO env CLAUDE_SUB_INSTANCE=<x> CLAUDE_SUB_PORT=<port> CLAUDE_SUB_DISPLAY="Claude Opus (<x>)" sh "$DIR/install.sh" --infisical`,
