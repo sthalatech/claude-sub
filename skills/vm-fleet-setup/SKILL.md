@@ -77,9 +77,13 @@ curl -fsSL https://raw.githubusercontent.com/sthalatech/claude-sub/main/bootstra
 raw.githubusercontent.com caches for ~5 min; bootstrap adds a cache-buster for
 setup-infisical.sh, but files fetched via the tarball can lag briefly.
 
-Existing VMs: this VM cannot run `ssh exe.dev`. Give the user this to run from
-their laptop:
+Existing VMs: the `exe` integration (type exe-dev) lets any VM run commands on
+the others via `https://exe.int.exe.xyz/exec` (no credentials needed):
 ```sh
-for vm in $(ssh exe.dev ls | grep -oE '[a-z0-9-]+\.exe\.xyz' | sort -u); do echo "=== $vm"; ssh -n "$vm" 'curl -fsSL https://raw.githubusercontent.com/sthalatech/claude-sub/main/bootstrap.sh | sh 2>&1 | tail -3; sudo rm -f /var/log/vm-setup.log'; done
+X(){ curl -s -m 600 -X POST https://exe.int.exe.xyz/exec --data-raw "$1"; }
+for vm in $(X ls | grep -oE '[a-z0-9-]+\.exe\.xyz' | sed 's/\.exe\.xyz//' | sort -u); do echo "=== $vm"; X "ssh $vm 'curl -fsSL https://raw.githubusercontent.com/sthalatech/claude-sub/main/bootstrap.sh | sh 2>&1 | tail -3; sudo rm -f /var/log/vm-setup.log'"; done
 ```
+`ls` may list deleted VMs (`vm_not_found`); ignore those. github.com archive
+URLs can serve the previous commit for ~1 min after a push; re-run if a VM
+shows an old error.
 Success per VM: `setup: done` and `=== exit 0 ===`.
