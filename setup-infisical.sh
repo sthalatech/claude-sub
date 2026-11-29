@@ -99,4 +99,6 @@ for d in "$DIR"/skills/*/; do
 	$SUDO chown -R "$LOGIN_USER:$LOGIN_GROUP" "$LOGIN_HOME/.config/agents/skills/$n"
 	echo "    skill: $n"
 done
+echo "setup: RoboRev + Shelley"
+$SUDO sh "$DIR/roborev/install.sh" "$LOGIN_USER" || echo "    RoboRev setup failed (continuing)" >&2
 echo "setup: done"

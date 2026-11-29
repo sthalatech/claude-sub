@@ -200,3 +200,10 @@ To seed from an already signed-in VM: put the env file in place, run `claude-sub
 
 - **Personal Claude account:** a second instance (`CLAUDE_SUB_INSTANCE=personal`, port 8789, state `/var/lib/claude-sub-personal`, secret `state_json_personal`, model "Claude Opus (personal)"). Sign in once at `https://<vm>.exe.xyz:8789/`; every other VM then restores it. Status: `CLAUDE_SUB_STATE=/var/lib/claude-sub-personal claude-sub status`.
 - **Ollama Cloud:** `claude-sub register-openai` registers the models in `ollama-models.json` using `/vm-defaults/OLLAMA_API_KEY` from Infisical.
+
+## RoboRev + Shelley
+
+The fleet setup installs `roborev-link` on each VM. Run it in a Git checkout to
+opt in to automatic reviews and local Shelley fixes. See the
+[RoboRev rollout and usage guide](roborev/README.md) for the one-time exe.dev
+peer integration, installing on existing VMs, and how to use reviewed fixes.

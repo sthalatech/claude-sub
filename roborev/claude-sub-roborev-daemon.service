@@ -1,0 +1,22 @@
+[Unit]
+Description=Central RoboRev review daemon (private Unix socket)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=roborev-hub
+Environment=HOME=/var/lib/roborev-hub
+Environment=ROBOREV_DATA_DIR=/var/lib/roborev-hub/daemon
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/local/bin/roborev daemon run --addr unix:///var/lib/roborev-hub/roborev.sock --config /etc/claude-sub/roborev-hub.toml --workers 2
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/roborev-hub
+
+[Install]
+WantedBy=multi-user.target

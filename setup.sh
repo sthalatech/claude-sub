@@ -19,3 +19,8 @@ DIR=$(find "$WORK" -maxdepth 1 -mindepth 1 -type d | head -n1)
 SUDO=""
 [ "$(id -u)" -eq 0 ] || SUDO="sudo"
 $SUDO sh "$DIR/install.sh" ${CLAUDE_SUB_VAULT:+--vault "$CLAUDE_SUB_VAULT"}
+
+LOGIN_USER=${SUDO_USER:-$(id -un)}
+[ "$LOGIN_USER" != root ] || LOGIN_USER=$(awk -F: '$3>=1000 && $3<65534 {print $1; exit}' /etc/passwd)
+[ -z "$LOGIN_USER" ] || $SUDO sh "$DIR/roborev/install.sh" "$LOGIN_USER" ||
+    echo "claude-sub: RoboRev setup failed (continuing)" >&2

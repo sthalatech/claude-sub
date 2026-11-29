@@ -1,0 +1,25 @@
+[Unit]
+Description=Authenticated RoboRev fleet API
+Wants=claude-sub-roborev-daemon.service
+After=claude-sub-roborev-daemon.service
+
+[Service]
+User=roborev-hub
+Environment=HOME=/var/lib/roborev-hub
+Environment=ROBOREV_HUB_BIND=127.0.0.1
+Environment=ROBOREV_HUB_PORT=8000
+Environment=ROBOREV_HUB_STATE=/var/lib/roborev-hub/api
+Environment=ROBOREV_HUB_LOCAL_TOKEN_FILE=/etc/claude-sub/roborev-hub-token
+Environment=ROBOREV_HUB_SOCKET=/var/lib/roborev-hub/roborev.sock
+ExecStart=/usr/bin/python3 /usr/local/lib/claude-sub/roborev/hub.py
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/roborev-hub
+
+[Install]
+WantedBy=multi-user.target

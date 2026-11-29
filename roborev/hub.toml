@@ -1,0 +1,10 @@
+default_agent = "acp.hub-review"
+
+[acp.hub-review]
+command = "/usr/bin/python3"
+args = ["/usr/local/lib/claude-sub/roborev/hub_agent.py"]
+disable_mode_negotiation = true
+timeout = 180
+
+[web]
+enabled = false
