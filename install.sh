@@ -118,7 +118,8 @@ fi
 
 echo "==> service started"
 if [ "$REGISTER" = 1 ]; then
-	if systemctl enable --now --no-block claude-sub-register$SFX.service >/dev/null 2>&1; then
+	systemctl reset-failed claude-sub-register$SFX.service >/dev/null 2>&1 || true
+	if systemctl enable claude-sub-register$SFX.service >/dev/null 2>&1 && systemctl restart --no-block claude-sub-register$SFX.service; then
 		echo "==> model registered with Shelley"
 	else
 		echo "==> could not register the model with Shelley yet (Shelley not reachable?)"

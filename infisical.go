@@ -234,7 +234,7 @@ func fresher(a, b string) bool {
 }
 
 func (v *infisicalVault) adopt(val string) error {
-	tmp := v.statePath + ".tmp"
+	tmp := fmt.Sprintf("%s.%d.tmp", v.statePath, os.Getpid())
 	if err := os.WriteFile(tmp, []byte(val), 0o600); err != nil {
 		return err
 	}

@@ -47,7 +47,7 @@ func (v *vault) Restore() (bool, error) {
 	if err != nil || len(bytes.TrimSpace(b)) < 2 {
 		return false, nil
 	}
-	tmp := v.statePath + ".tmp"
+	tmp := fmt.Sprintf("%s.%d.tmp", v.statePath, os.Getpid())
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return false, err
 	}
