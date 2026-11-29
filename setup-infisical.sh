@@ -99,6 +99,41 @@ for d in "$DIR"/skills/*/; do
 	$SUDO chown -R "$LOGIN_USER:$LOGIN_GROUP" "$LOGIN_HOME/.config/agents/skills/$n"
 	echo "    skill: $n"
 done
+echo "setup: VM-to-VM ssh (exe integration agent)"
+# The account's "exe" integration (auto:all) serves an ssh-agent whose key is
+# registered to the account; expose it as a socket so plain
+# `ssh <vm>.exe.xyz` and `ssh exe.dev` work from every VM.
+{
+	command -v socat >/dev/null 2>&1 || { $SUDO apt-get install -y -qq socat >/dev/null 2>&1 || true; }
+	$SUDO tee /etc/systemd/system/exe-ssh-agent.service >/dev/null <<UNIT
+[Unit]
+Description=ssh-agent socket backed by the exe.dev integration
+After=network-online.target
+
+[Service]
+User=$LOGIN_USER
+RuntimeDirectory=exe-ssh-agent
+RuntimeDirectoryMode=0700
+ExecStartPre=/bin/rm -f /run/exe-ssh-agent/agent.sock
+ExecStart=/usr/bin/socat UNIX-LISTEN:/run/exe-ssh-agent/agent.sock,fork,mode=600 "EXEC:'openssl s_client -quiet -verify_quiet -verify_return_error -verify_hostname exe.int.exe.xyz -alpn ssh-agent -connect exe.int.exe.xyz:443'"
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+	$SUDO systemctl daemon-reload
+	$SUDO systemctl enable exe-ssh-agent.service >/dev/null 2>&1
+	$SUDO systemctl restart exe-ssh-agent.service
+	SSHDIR="$LOGIN_HOME/.ssh"
+	$SUDO install -d -m 0700 -o "$LOGIN_USER" -g "$LOGIN_GROUP" "$SSHDIR"
+	if ! $SUDO grep -q 'exe-ssh-agent' "$SSHDIR/config" 2>/dev/null; then
+		printf '\n# exe-ssh-agent (claude-sub setup): VM-to-VM ssh via the exe integration\nHost exe.dev *.exe.xyz\n\tIdentityAgent /run/exe-ssh-agent/agent.sock\n\tStrictHostKeyChecking accept-new\n' | $SUDO tee -a "$SSHDIR/config" >/dev/null
+		$SUDO chown "$LOGIN_USER:$LOGIN_GROUP" "$SSHDIR/config"
+		$SUDO chmod 0600 "$SSHDIR/config"
+	fi
+	echo "    ssh <vm>.exe.xyz now works from this VM"
+} || echo "    VM-to-VM ssh setup failed (continuing)" >&2
 echo "setup: RoboRev + Shelley"
 $SUDO sh "$DIR/roborev/install.sh" "$LOGIN_USER" || echo "    RoboRev setup failed (continuing)" >&2
 echo "setup: done"
