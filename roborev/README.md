@@ -13,7 +13,7 @@ ssh exe.dev integrations add http-proxy --name roborev \
   --target https://roborev-sthala.exe.xyz/ --peer --attach auto:all
 ```
 
-Do not make the VM or port public. exe.dev authenticates the calling VM and
+Do not make the VM or ports public. exe.dev authenticates the calling VM and
 adds its verified `X-Exedev-Source-Vm` header. The API namespaces review IDs by
 caller. The hub VM itself uses a local token generated at installation.
 
@@ -69,6 +69,9 @@ retains it on other terminal outcomes for inspection.
 
 ## Operations
 
+- [RoboRev dashboard](https://roborev-sthala.exe.xyz:7374/) (exe.dev login
+  required). Keep port 7374 private; RoboRev delegates browser authentication
+  to the exe.dev proxy. The fleet API remains on port 8000.
 - Client logs: `journalctl -u claude-sub-roborev-worker -f`
 - Central logs: `journalctl -u claude-sub-roborev-hub -u claude-sub-roborev-daemon`
 - Central native queue: `sudo -u roborev-hub env ROBOREV_DATA_DIR=/var/lib/roborev-hub/daemon /usr/local/bin/roborev --server unix:///var/lib/roborev-hub/roborev.sock status`

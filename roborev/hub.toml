@@ -7,4 +7,7 @@ disable_mode_negotiation = true
 timeout = 180
 
 [web]
-enabled = false
+enabled = true
+listen = "127.0.0.1:7374"
+public_origin = "https://roborev-sthala.exe.xyz:7374"
+auth_mode = "proxy"
