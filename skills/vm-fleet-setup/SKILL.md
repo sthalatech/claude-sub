@@ -58,6 +58,13 @@ Docs: https://exe.dev/docs/integrations-llm.md
 3. Check: `curl -s https://openrouter.int.exe.xyz/v1/models`, then refresh
    Shelley's models.
 
+OpenCode Go (`opencode-go`, base `https://opencode.ai/inference/go/openai/v1`,
+key `/vm-defaults/OPENCODE_GO_API_KEY`) needs `--header=x-opencode-session:exe-dev-fleet`
+(without it: 400 MissingSessionID) and `--header=User-Agent:shelley-exe-dev`.
+The session value is static, so all conversations share one session.
+Embedding/decision models can only be hidden with the browser UI's
+discovery filters (no CLI flag).
+
 Another Claude subscription = another claude-sub instance:
 `$SUDO env CLAUDE_SUB_INSTANCE=<x> CLAUDE_SUB_PORT=<port> CLAUDE_SUB_DISPLAY="Claude Opus (<x>)" sh "$DIR/install.sh" --infisical`,
 then the user signs in once at `https://<vm>.exe.xyz:<port>/`; the login syncs to
