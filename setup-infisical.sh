@@ -25,7 +25,7 @@ INFISICAL_PROJECT_ID=${INFISICAL_PROJECT_ID:-27479f9b-14ec-4fe5-bbe7-98416cf4554
 INFISICAL_ENVIRONMENT=${INFISICAL_ENVIRONMENT:-prod}
 REPO=${CLAUDE_SUB_REPO:-sthalatech/claude-sub}
 TAG=${CLAUDE_SUB_TAG:-main}
-SRC=${CLAUDE_SUB_SRC:-https://codeload.github.com/$REPO/tar.gz/$TAG}
+SRC=${CLAUDE_SUB_SRC:-https://github.com/$REPO/archive/$TAG.tar.gz}
 
 SUDO=""
 [ "$(id -u)" -eq 0 ] || SUDO="sudo"
