@@ -67,8 +67,8 @@ $SUDO env CLAUDE_SUB_INSTANCE=personal CLAUDE_SUB_PORT=8789 CLAUDE_SUB_DISPLAY="
 	sh "$DIR/install.sh" --infisical || echo "    personal instance failed (continuing)" >&2
 
 echo "setup: Ollama models (now via the exe.dev 'ollama' LLM integration)"
-# Ollama Cloud and OpenCode Go are exe.dev LLM integrations ('ollama',
-# 'opencode-go') attached to auto:all; Shelley discovers them through
+# Ollama Cloud is the exe.dev LLM integration 'ollama' attached to auto:all
+# (OpenCode Go is per VM, below); Shelley discovers them through
 # reflection, and no key reaches the VM. Remove the per-VM custom models older
 # versions of this script registered, so they don't show up twice.
 SHELLEY_API=${CLAUDE_SUB_SHELLEY:-http://127.0.0.1:9999}
@@ -82,6 +82,35 @@ for m in json.load(open(sys.argv[1])):
 	curl -fsS -o /dev/null -X POST -H "X-Exedev-Userid: claude-sub" "$SHELLEY_API/api/models/refresh" 2>/dev/null || true
 else
 	echo "    Shelley not reachable; skipped legacy Ollama cleanup" >&2
+fi
+
+echo "setup: OpenCode Go (per-VM exe.dev LLM integration)"
+# One integration per VM, attached only to it, so each VM sends its own
+# x-opencode-session (OpenCode routes and caches by session; it 400s without
+# one). Integration headers are static, hence one integration per VM. Created
+# or refreshed through the exe integration; the key never lands on disk.
+if OC_KEY=$(/usr/local/bin/vm-secret OPENCODE_GO_API_KEY) && [ -n "$OC_KEY" ]; then
+	VM_NAME=$(curl -fsS https://reflection.int.exe.xyz/ | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])' 2>/dev/null || true)
+	if [ -n "$VM_NAME" ]; then
+		OC_NAME="opencode-go-$VM_NAME"
+		OC_SPEC="--custom-provider=opencode-go=https://opencode.ai/inference/go/openai/v1 --custom-provider-api=openai_chat --custom-provider-discover-models=* --bearer=$OC_KEY --header=x-opencode-session:$VM_NAME --header=User-Agent:shelley-exe-dev"
+		if curl -fsS -X POST https://exe.int.exe.xyz/exec --data-binary "integrations show $OC_NAME" 2>/dev/null | grep -q '"type":"llm"'; then
+			OC_CMD="integrations edit $OC_NAME $OC_SPEC"
+		else
+			OC_CMD="integrations add llm --name $OC_NAME $OC_SPEC --anthropic=disabled --openai=disabled --fireworks=disabled --xai=disabled --google=disabled --deepgram=disabled --attach vm:$VM_NAME --comment=OpenCode-Go-session-$VM_NAME"
+		fi
+		OC_OUT=$(curl -fsS -X POST https://exe.int.exe.xyz/exec --data-binary "$OC_CMD" 2>&1 || echo '{"error":"exe integration unreachable"}')
+		case "$OC_OUT" in
+			*'"error"'*) echo "    $OC_NAME failed: $(printf '%s' "$OC_OUT" | sed "s|$OC_KEY|***|g" | head -c 200)" >&2 ;;
+			*) echo "    $OC_NAME ready (session: $VM_NAME)" ;;
+		esac
+		curl -fsS -o /dev/null -X POST -H "X-Exedev-Userid: claude-sub" "$SHELLEY_API/api/models/refresh" 2>/dev/null || true
+	else
+		echo "    could not read the VM name from reflection; skipped OpenCode Go" >&2
+	fi
+	unset OC_KEY OC_SPEC OC_CMD OC_OUT
+else
+	echo "    could not read /vm-defaults/OPENCODE_GO_API_KEY; skipped OpenCode Go" >&2
 fi
 
 echo "setup: GitHub PAT"

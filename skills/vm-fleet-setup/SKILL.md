@@ -22,8 +22,9 @@ all VMs. Edit the repo; never hand-configure a single VM and call it done.
   `~/.ssh/config` uses it for `exe.dev` and `*.exe.xyz`), GitHub PAT, Shelley
   skills (`skills/*`).
 - Non-Claude model providers are **exe.dev LLM integrations**, not script
-  steps: `ollama` (Ollama Cloud) and `opencode-go` (OpenCode Go), both
-  attached to `auto:all`. Keys live in the integration, never on the VM.
+  steps: `ollama` (Ollama Cloud, attached to `auto:all`) and
+  `opencode-go-<vm>` (OpenCode Go, one per VM, attached to `vm:<vm>`, created
+  or refreshed by `setup-infisical.sh`). Keys live in the integration, never on the VM.
   Shelley discovers them through reflection (`POST /api/models/refresh` on
   `127.0.0.1:9999` with `X-Exedev-Userid: claude-sub`, or "Add / Remove
   Models..." then Refresh). Only Claude subscriptions still need claude-sub:
@@ -58,12 +59,16 @@ Docs: https://exe.dev/docs/integrations-llm.md
 3. Check: `curl -s https://openrouter.int.exe.xyz/v1/models`, then refresh
    Shelley's models.
 
-OpenCode Go (`opencode-go`, base `https://opencode.ai/inference/go/openai/v1`,
-key `/vm-defaults/OPENCODE_GO_API_KEY`) needs `--header=x-opencode-session:exe-dev-fleet`
-(without it: 400 MissingSessionID) and `--header=User-Agent:shelley-exe-dev`.
-The session value is static, so all conversations share one session.
-Embedding/decision models can only be hidden with the browser UI's
-discovery filters (no CLI flag).
+OpenCode Go is **one integration per VM**, `opencode-go-<vm>`, attached to
+`vm:<vm>`. OpenCode requires `x-opencode-session` (without it: 400
+MissingSessionID), and integration headers are static (no per-VM
+placeholder), so each VM gets its own with `x-opencode-session:<vm>` plus
+`User-Agent:shelley-exe-dev`. `setup-infisical.sh` creates it, or refreshes
+key and headers with `integrations edit` (edit needs the full
+`--custom-provider ...` spec again). Key: `/vm-defaults/OPENCODE_GO_API_KEY`.
+Integrations for deleted VMs are left behind; remove them by hand.
+`--custom-provider-discover-models` takes include globs only (comma list, no
+`!` exclusion), so OpenCode's embedding/decision models stay listed.
 
 Another Claude subscription = another claude-sub instance:
 `$SUDO env CLAUDE_SUB_INSTANCE=<x> CLAUDE_SUB_PORT=<port> CLAUDE_SUB_DISPLAY="Claude Opus (<x>)" sh "$DIR/install.sh" --infisical`,
