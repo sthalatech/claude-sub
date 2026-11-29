@@ -17,7 +17,9 @@ all VMs. Edit the repo; never hand-configure a single VM and call it done.
 - `setup-infisical.sh` installs, in order: `/etc/claude-sub/infisical.env`,
   `vm-secret` + `vm-git-credential`, claude-sub org instance (port 8788,
   secret `/claude-sub/v2/state_json`), personal instance (8789,
-  `state_json_personal`), Ollama models (`ollama-models.json` via
+  `state_json_personal`), Ollama models, VM-to-VM ssh (`exe-ssh-agent.service`
+  exposes the `exe` integration's ssh-agent; `~/.ssh/config` uses it for
+  `exe.dev` and `*.exe.xyz`) (`ollama-models.json` via
   `claude-sub register-openai`), GitHub PAT, Shelley skills (`skills/*`).
 - Secrets live in self-hosted Infisical (project `27479f9b-14ec-4fe5-bbe7-98416cf4554a`,
   env `prod`), reached at `https://infisical.int.exe.xyz` through an exe.dev
@@ -77,8 +79,8 @@ curl -fsSL https://raw.githubusercontent.com/sthalatech/claude-sub/main/bootstra
 raw.githubusercontent.com caches for ~5 min; bootstrap adds a cache-buster for
 setup-infisical.sh, but files fetched via the tarball can lag briefly.
 
-Existing VMs: the `exe` integration (type exe-dev) lets any VM run commands on
-the others via `https://exe.int.exe.xyz/exec` (no credentials needed):
+Existing VMs: every VM can `ssh <vm>.exe.xyz` / `ssh exe.dev` (exe-ssh-agent).
+Without that service, use the HTTPS form of the `exe` integration:
 ```sh
 X(){ curl -s -m 600 -X POST https://exe.int.exe.xyz/exec --data-raw "$1"; }
 for vm in $(X ls | grep -oE '[a-z0-9-]+\.exe\.xyz' | sed 's/\.exe\.xyz//' | sort -u); do echo "=== $vm"; X "ssh $vm 'curl -fsSL https://raw.githubusercontent.com/sthalatech/claude-sub/main/bootstrap.sh | sh 2>&1 | tail -3; sudo rm -f /var/log/vm-setup.log'"; done
