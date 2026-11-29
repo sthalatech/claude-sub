@@ -14,8 +14,8 @@
 #     --name infisical --target https://<infisical-vm>.exe.xyz:8090/ \
 #     --peer --bearer=- --attach auto:all
 # Secrets (Infisical, env $INFISICAL_ENVIRONMENT):
-#   /claude-sub/state_json   Claude login (written/refreshed by claude-sub)
-#   /claude-sub/state_json_personal  personal Claude login (sign in once on any VM at :8789)
+#   /claude-sub/v2/state_json   Claude login (written/refreshed by claude-sub)
+#   /claude-sub/v2/state_json_personal  personal Claude login (sign in once on any VM at :8789)
 #   /vm-defaults/GH_TOKEN    GitHub PAT
 #   /vm-defaults/OLLAMA_API_KEY  Ollama Cloud key (models: ollama-models.json)
 set -eu

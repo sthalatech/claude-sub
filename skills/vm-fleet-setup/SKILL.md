@@ -16,7 +16,7 @@ all VMs. Edit the repo; never hand-configure a single VM and call it done.
   to re-register.
 - `setup-infisical.sh` installs, in order: `/etc/claude-sub/infisical.env`,
   `vm-secret` + `vm-git-credential`, claude-sub org instance (port 8788,
-  secret `/claude-sub/state_json`), personal instance (8789,
+  secret `/claude-sub/v2/state_json`), personal instance (8789,
   `state_json_personal`), Ollama models (`ollama-models.json` via
   `claude-sub register-openai`), GitHub PAT, Shelley skills (`skills/*`).
 - Secrets live in self-hosted Infisical (project `27479f9b-14ec-4fe5-bbe7-98416cf4554a`,
@@ -47,7 +47,7 @@ all VMs. Edit the repo; never hand-configure a single VM and call it done.
 Another Claude subscription = another claude-sub instance:
 `$SUDO env CLAUDE_SUB_INSTANCE=<x> CLAUDE_SUB_PORT=<port> CLAUDE_SUB_DISPLAY="Claude Opus (<x>)" sh "$DIR/install.sh" --infisical`,
 then the user signs in once at `https://<vm>.exe.xyz:<port>/`; the login syncs to
-`/claude-sub/state_json_<x>` and other VMs restore it.
+`/claude-sub/v2/state_json_<x>` and other VMs restore it.
 
 ## Add anything else
 
@@ -63,6 +63,8 @@ Add a skill: create `skills/<name>/SKILL.md` in the repo; setup copies every
   and to chat. This leaked a PAT once.
 - **Don't break the rest**: end optional steps with `|| echo "... failed" >&2`.
 - Secrets only via Infisical + `vm-secret`; never in the repo.
+- Claude logins sync by freshness (newer token expiry wins; stale VMs adopt,
+  never overwrite). Pre-v2 binaries still push to `/claude-sub/*`; ignore it.
 
 ## Test, deploy, roll out
 

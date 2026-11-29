@@ -63,7 +63,7 @@ func newInfisicalVault(stateDir string) *infisicalVault {
 		base:         base,
 		project:      os.Getenv("INFISICAL_PROJECT_ID"),
 		env:          get("INFISICAL_ENVIRONMENT", "prod"),
-		path:         get("INFISICAL_SECRET_PATH", "/claude-sub"),
+		path:         get("INFISICAL_SECRET_PATH", "/claude-sub/v2"), // v2: freshness-aware sync; pre-v2 binaries clobber /claude-sub
 		name:         get("INFISICAL_SECRET_NAME", "state_json"),
 		projectParam: get("INFISICAL_PROJECT_PARAM", "workspaceId"),
 		token:        os.Getenv("INFISICAL_TOKEN"),
