@@ -71,7 +71,9 @@ retains it on other terminal outcomes for inspection.
 
 - [RoboRev dashboard](https://roborev-sthala.exe.xyz:7374/) (exe.dev login
   required). Keep port 7374 private; RoboRev delegates browser authentication
-  to the exe.dev proxy. The fleet API remains on port 8000.
+  to the exe.dev proxy. The fleet API remains on port 8000. New review titles
+  show `VM - repository - commit subject`. Older clients omit the subject, so
+  the hub uses changed paths and/or the revision instead.
 - Client logs: `journalctl -u claude-sub-roborev-worker -f`
 - Central logs: `journalctl -u claude-sub-roborev-hub -u claude-sub-roborev-daemon`
 - Central native queue: `sudo -u roborev-hub env ROBOREV_DATA_DIR=/var/lib/roborev-hub/daemon /usr/local/bin/roborev --server unix:///var/lib/roborev-hub/roborev.sock status`

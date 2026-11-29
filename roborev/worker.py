@@ -457,8 +457,13 @@ def step(path, job):
             if not patch:
                 job.update(phase="no-op", detail="cumulative patch is empty")
                 return
+            subject = git(checkout, "show", "-s", "--format=%s", job["original"], "--")
+            description = concise(subject.decode(errors="replace"), 180) or f"Commit {job['original'][:12]}"
+            if job["round"] > 1:
+                description += f" (re-review {job['round']})"
             result = hub.call("/v1/reviews", dict(key=key, repo=job["label"],
-                                                revision=job["revision"], patch=patch))
+                                                revision=job["revision"], patch=patch,
+                                                description=description))
         else:
             result = hub.call("/v1/reviews/" + key)
         job.update(hub_job_id=result["job_id"], hub_status=result["status"],

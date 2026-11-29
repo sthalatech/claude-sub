@@ -24,6 +24,7 @@ REVISION = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
 VM = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,62}")
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 PATCH_LIMIT = 256 * 1024
+DESCRIPTION_LIMIT = 220
 BODY_LIMIT = PATCH_LIMIT * 6 + 4096  # permit JSON-escaped UTF-8
 ROUTE = "/v1/reviews"
 AGENT = "acp.hub-review"
@@ -46,28 +47,45 @@ class DaemonError(Exception):
     pass
 
 
-def synthetic_repo(state):
-    repo = state / "synthetic"
+def synthetic_git(repo, *args, text=None):
     # Do not read user git config or copy hooks/templates into the repo.
     env = {"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"}
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null",
+         "-c", "user.name=RoboRev Hub", "-c", "user.email=hub@localhost", *args],
+        env=env, check=True, capture_output=True, encoding="utf-8", input=text, timeout=10,
+    ).stdout.strip()
 
-    def git(*args):
-        return subprocess.run(["git", "-C", str(repo), *args], env=env, check=True,
-                              capture_output=True, text=True).stdout.strip()
 
+def synthetic_repo(state):
+    repo = state / "synthetic"
     repo.mkdir(exist_ok=True)
-    git("init", "-q", "--template=", "--initial-branch=hub")
+    synthetic_git(repo, "init", "-q", "--template=", "--initial-branch=hub")
     try:
-        ref = git("rev-parse", "--verify", "HEAD")
+        ref = synthetic_git(repo, "rev-parse", "--verify", "HEAD")
     except subprocess.CalledProcessError:
-        git("-c", "user.name=RoboRev Hub", "-c", "user.email=hub@localhost",
-            "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty",
-            "-m", "Trusted synthetic review target")
-        ref = git("rev-parse", "--verify", "HEAD")
-    if git("ls-tree", ref) or git("status", "--porcelain"):
+        synthetic_git(repo, "commit", "-q", "--allow-empty", "-m", "Trusted synthetic review target")
+        ref = synthetic_git(repo, "rev-parse", "--verify", "HEAD")
+    if synthetic_git(repo, "ls-tree", ref) or synthetic_git(repo, "status", "--porcelain"):
         raise ValueError("synthetic repo is not empty and clean")
     return str(repo), ref
+
+
+def title_part(value, limit):
+    return " ".join("".join(" " if unicodedata.category(c).startswith("C") else c
+                            for c in value).split())[:limit]
+
+
+def legacy_description(payload):
+    # Older workers do not send commit subjects. Use simple diff paths, not file contents.
+    paths = list(dict.fromkeys(re.findall(
+        r"(?m)^diff --git a/[^ \t\r\n]+ b/([^ \t\r\n]+)$", payload["patch"]
+    )))
+    detail = title_part(", ".join(paths[:2]), 150)
+    if detail and len(paths) > 2:
+        detail += f" (+{len(paths) - 2} more)"
+    return f"Update {detail} ({payload['revision'][:8]})" if detail else f"Commit {payload['revision'][:12]}"
 
 
 def make_findings(doc):
@@ -151,7 +169,19 @@ class Hub:
                        (status, findings, error, actor, key))
         return self.result(self.row(actor, key))
 
-    def submit(self, actor, key, payload):
+    def review_ref(self, actor, key, payload, description):
+        vm = actor.removeprefix("peer:") if actor.startswith("peer:") else socket.gethostname().split(".")[0]
+        title = (f"{title_part(vm, 63)} - {title_part(payload['repo'], 120)} - "
+                 f"{description or legacy_description(payload)}")
+        # The native UI reads the Git commit's subject. Keep the tree empty:
+        # the remote patch is still only data in RoboRev's supplied review prompt.
+        marker = hashlib.sha256(f"{actor}:{key}".encode()).hexdigest()
+        commit = synthetic_git(self.repo, "commit-tree", f"{self.ref}^{{tree}}",
+                               "-p", self.ref, "-F", "-", text=f"{title}\n\nReview: {marker}\n")
+        synthetic_git(self.repo, "update-ref", f"refs/roborev/jobs/{marker}", commit)
+        return commit
+
+    def submit(self, actor, key, payload, description=""):
         # Canonical JSON both fingerprints the content and labels it as data for the model.
         prompt = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         digest = hashlib.sha256(prompt.encode()).hexdigest()
@@ -173,7 +203,8 @@ class Hub:
             # Slash escaping makes RoboRev's literal prebuilt-prompt placeholder inert.
             placeholder = "/tmp/roborev prior range reviews placeholder"
             job = self.daemon("/api/enqueue", {
-                "repo_path": self.repo, "git_ref": self.ref, "agent": AGENT,
+                "repo_path": self.repo, "git_ref": self.review_ref(actor, key, payload, description),
+                "agent": AGENT,
                 "panel": "none", "min_severity": "low",
                 "review_settings": {}, "review_prompt": prompt.replace(placeholder, "\\" + placeholder),
             })
@@ -181,7 +212,7 @@ class Hub:
             if (type(job_id) is not int or job_id <= 0 or not isinstance(job_uuid, str)
                     or not UUID.fullmatch(job_uuid)):
                 raise DaemonError("Unexpected RoboRev job acknowledgement")
-        except DaemonError as exc:
+        except (DaemonError, OSError, subprocess.SubprocessError) as exc:
             LOG.warning("Enqueue not acknowledged: %s", exc)
             return 200, self.save(actor, key, status="error", error="RoboRev enqueue was not acknowledged")
         with self.db() as db:
@@ -301,10 +332,14 @@ class Handler(BaseHTTPRequestHandler):
             if len(raw) != size:
                 raise ValueError()
             data = decode(raw.decode("utf-8"))
-            if not isinstance(data, dict) or set(data) != {"key", "repo", "revision", "patch"}:
+            required = {"key", "repo", "revision", "patch"}
+            if not isinstance(data, dict) or set(data) - {"description"} != required:
                 raise ValueError()
             key, repo, revision, patch = (data[k] for k in ("key", "repo", "revision", "patch"))
-            if not all(isinstance(v, str) for v in (key, repo, revision, patch)):
+            description = data.get("description", "")
+            if not all(isinstance(v, str) for v in (key, repo, revision, patch, description)):
+                raise ValueError()
+            if len(description.encode()) > 1024:
                 raise ValueError()
             if (not HEX_KEY.fullmatch(key) or not REVISION.fullmatch(revision)
                     or not 0 < len(repo.encode()) <= 256 or not repo.strip()
@@ -317,7 +352,8 @@ class Handler(BaseHTTPRequestHandler):
                 or re.search(r"(?m)^--- .+\r?\n\+\+\+ .+\r?$", patch)
             ):
                 raise ValueError()
-            return 200, (key.lower(), {"repo": repo, "revision": revision.lower(), "patch": patch})
+            return 200, (key.lower(), {"repo": repo, "revision": revision.lower(), "patch": patch},
+                         title_part(description, DESCRIPTION_LIMIT))
         except (ValueError, RecursionError):
             return 400, "Expected a 64-hex key, repository label, full Git SHA, and UTF-8 patch"
 
@@ -336,8 +372,8 @@ class Handler(BaseHTTPRequestHandler):
             code, value = self.payload()
             if code != 200:
                 return code, error_result(value)
-            key, body = value
-            return hub.submit(actor, key, body)
+            key, body, description = value
+            return hub.submit(actor, key, body, description)
         if method == "GET" and self.path.startswith(ROUTE + "/"):
             key = self.path[len(ROUTE) + 1:]
             if HEX_KEY.fullmatch(key):

@@ -9,7 +9,7 @@ import tempfile
 import threading
 import unittest
 
-from hub import DaemonError, Handler, Hub, Server
+from hub import DaemonError, Handler, Hub, Server, synthetic_git
 
 
 KEY = "f" * 64
@@ -100,17 +100,35 @@ class HubTest(unittest.TestCase):
         self.assertEqual(sum(code == 202 for code, _ in replies), 1)
         self.assertEqual(self.hub.enqueues, 1)
         self.assertEqual(self.post({**REQUEST, "repo": "changed"})[0], 409)
-        self.assertEqual(self.hub.payload["git_ref"], self.hub.ref)
+        self.assertNotEqual(self.hub.payload["git_ref"], self.hub.ref)
         self.assertNotEqual(self.hub.payload["git_ref"], REQUEST["revision"])
         self.assertEqual(self.hub.payload["panel"], "none")
         self.hub = self.server.hub = FixtureHub(self.state)
         self.assertEqual(self.post()[1]["job_id"], 42)
         self.assertEqual(self.hub.enqueues, 0)
 
+    def test_titles_use_authenticated_vm_repo_and_description(self):
+        def native_ref_and_subject():
+            ref = self.hub.payload["git_ref"]
+            self.assertEqual(synthetic_git(self.hub.repo, "ls-tree", ref), "")
+            return ref, synthetic_git(self.hub.repo, "show", "-s", "--format=%s", ref)
+
+        request = {**REQUEST, "description": "Fix \t pricing\u202e"}
+        self.assertEqual(self.post(request, PEER)[0], 202)
+        first, title = native_ref_and_subject()
+        self.assertEqual(title, "fixture-vm - fixture - Fix pricing")
+        self.assertEqual(self.post(REQUEST, PEER)[0], 200)  # retry during a client upgrade
+        self.assertEqual(self.hub.enqueues, 1)
+        self.assertEqual(self.post({**REQUEST, "key": "e" * 64}, PEER)[0], 202)
+        second, title = native_ref_and_subject()
+        self.assertNotEqual(first, second)
+        self.assertEqual(title, "fixture-vm - fixture - Update x (aaaaaaaa)")
+
     def test_rejects_invalid_input_without_enqueue(self):
         self.assertEqual(self.post({**REQUEST, "key": "g" * 64})[0], 400)
         self.assertEqual(self.post({**REQUEST, "revision": "abc"})[0], 400)
         self.assertEqual(self.post({**REQUEST, "patch": "not a diff"})[0], 400)
+        self.assertEqual(self.post({**REQUEST, "description": ["wrong type"]})[0], 400)
         self.assertEqual(self.post({**REQUEST, "patch": REQUEST["patch"] + "x" * 262145})[0], 413)
         self.assertEqual(self.hub.enqueues, 0)
 

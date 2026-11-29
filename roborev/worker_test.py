@@ -127,6 +127,8 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(len(requests), 4)
         self.assertEqual([req[3] for req in requests], [secret] * 4)
         original, fixed = requests[0][2], requests[2][2]
+        self.assertEqual(original["description"], "Introduce a concern")
+        self.assertEqual(fixed["description"], "Introduce a concern (re-review 2)")
         self.assertEqual(original["revision"], self.orig)
         self.assertEqual(fixed["revision"], done["revision"])
         self.assertRegex(original["key"], r"^[a-f0-9]{64}$")
