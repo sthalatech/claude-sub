@@ -53,14 +53,6 @@ $SUDO install -d -m 0755 /etc/claude-sub
 $SUDO chown root:"$LOGIN_GROUP" /etc/claude-sub/infisical.env
 $SUDO chmod 0640 /etc/claude-sub/infisical.env
 
-# Ensure credentials were written (fail setup if missing)
-if ! grep -q "INFISICAL_CLIENT_ID\|INFISICAL_TOKEN" /etc/claude-sub/infisical.env; then
-	echo "Error: Infisical credentials not written to /etc/claude-sub/infisical.env" >&2
-	echo "Pass INFISICAL_TOKEN or (INFISICAL_CLIENT_ID + INFISICAL_CLIENT_SECRET) as environment variables" >&2
-	echo "Example: INFISICAL_TOKEN=xxx ssh exe.dev setup setup-infisical.sh" >&2
-	exit 1
-fi
-
 $SUDO install -m 0755 "$DIR/vm-secret" /usr/local/bin/vm-secret
 $SUDO install -m 0755 "$DIR/vm-git-credential" /usr/local/bin/vm-git-credential
 
