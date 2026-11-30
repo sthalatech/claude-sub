@@ -90,6 +90,12 @@ if [ "$is_hub" = yes ]; then
 fi
 
 changed=no
+# Client fleet: the authenticated peer integration fronts the hub API on 8000.
+# The hub VM itself uses its local endpoint configured above.
+if [ "$is_hub" = no ]; then
+    printf '%s\n' https://roborev-api.int.exe.xyz >"$work/url"
+    install_changed 0644 "$work/url" "$conf/roborev-url"
+fi
 install_changed 0755 "$dir/worker.py" /usr/local/bin/roborev-link
 install_changed 0644 "$work/claude-sub-roborev-worker.service" /etc/systemd/system/claude-sub-roborev-worker.service
 systemctl daemon-reload
