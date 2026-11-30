@@ -1,12 +1,24 @@
 ---
 name: vm-fleet-setup
-description: Use when the user wants to add a model provider, tool, package, secret, or any other setup step to all their exe.dev VMs (new and existing), or asks how the VM startup/boot script works (claude-sub, Infisical, setup-infisical.sh).
+description: Use when the user wants to add a new model (Claude or other) or model provider, tool, package, secret, or any other setup step to all their exe.dev VMs (new and existing), or asks how the VM startup/boot script works (claude-sub, Infisical, setup-infisical.sh).
 ---
 
 # VM fleet setup (sthalatech/claude-sub)
 
 Every exe.dev VM is configured by one script, so a change made there reaches
 all VMs. Edit the repo; never hand-configure a single VM and call it done.
+
+## Adding a model: pick the case first
+
+| You want | Mechanism | Reaches existing VMs by |
+| --- | --- | --- |
+| Non-Claude provider (OpenRouter, Groq, DeepSeek, ...) | exe.dev LLM integration, `--attach auto:all` | itself (no rollout) |
+| Newer Opus on the same subscription | nothing to change: `register` picks the newest Opus | re-running setup (rollout below) |
+| Another Claude model (Sonnet, Haiku, pinned Opus) on the same subscription | extra `claude-sub register` line in `setup-infisical.sh` | push + rollout |
+| Another Claude subscription (other account) | new claude-sub instance in `setup-infisical.sh` + one sign-in | push + rollout |
+
+Pushing to `main` covers new VMs. Existing VMs need the rollout loop in
+"Test, deploy, roll out" unless the change is an `auto:all` integration.
 
 ## How it works
 
@@ -69,6 +81,26 @@ key and headers with `integrations edit` (edit needs the full
 Integrations for deleted VMs are left behind; remove them by hand.
 `--custom-provider-discover-models` takes include globs only (comma list, no
 `!` exclusion), so OpenCode's embedding/decision models stay listed.
+
+## Add another Claude model on an existing subscription
+
+One claude-sub proxy serves any model the subscription allows; Shelley just
+needs one more custom-model entry pointing at the same endpoint. `register`
+only replaces entries with the **same display name** or the same
+endpoint+model, so a distinct `-display` keeps the Opus entry. Add this to
+`setup-infisical.sh` after the instance install, before `echo "setup: done"`
+(get the exact id from `https://<vm>.exe.xyz:8788/` or Anthropic's model list):
+```sh
+runuser -u "$LOGIN_USER" -- env CLAUDE_SUB_STATE=/var/lib/claude-sub \
+  /usr/local/bin/claude-sub register -display "Claude Sonnet (subscription)" \
+  -model-name <model-id> -endpoint http://127.0.0.1:8788/v1/messages \
+  || echo "    Sonnet register failed (continuing)" >&2
+```
+For the personal instance use `/var/lib/claude-sub-personal` and port 8789.
+A newer Opus needs no edit: re-running setup restarts `claude-sub-register`,
+which picks the newest Opus and replaces the old entry.
+
+## Add another Claude subscription
 
 Another Claude subscription = another claude-sub instance:
 `$SUDO env CLAUDE_SUB_INSTANCE=<x> CLAUDE_SUB_PORT=<port> CLAUDE_SUB_DISPLAY="Claude Opus (<x>)" sh "$DIR/install.sh" --infisical`,
