@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Share a secret through Yopass: encrypt locally, upload as one-time, print URL + key.
+# Share a secret through Yopass: encrypt locally, upload as one-time, print the
+# link and the decryption key SEPARATELY, for delivery over two channels.
 #
 #   echo "TOKEN=***" | yopass-share
 #   yopass-share -f ~/.ssh/id_ed25519
 #   printf 'user:pass' | yopass-share --expire 3600 --label "staging db"
-#   yopass-share --check          # confirm the backend is reachable/usable
+#   yopass-share --combined      # also print the single click-through URL
+#   yopass-share --revoke UUID   # delete an unspent secret (204 = it was live)
+#   yopass-share --check         # confirm the backend is reachable/usable
 #
 # Exit codes: 0 ok, 2 usage, 3 missing dependency, 4 encryption failed,
 #             5 upload rejected, 6 network error.
@@ -16,10 +19,12 @@ EXPIRE=86400            # 1 day: the default the owner asked for
 ONE_TIME=true
 LABEL=""
 FILE=""
+COMBINED=false
+REVOKE=""
 MODE=create
 
 usage() {
-  sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n "2,10p" "$0" | sed 's/^# \{0,1\}//'
   cat >&2 <<'USAGE'
 
 options
@@ -28,15 +33,23 @@ options
                     3600, 86400 and 604800 (default 86400 = 1 day)
       --no-onetime  keep the secret readable until it expires (default: one-time)
       --label TEXT  optional label, enables a read receipt
+      --combined    also print url=, the link with the key embedded in the
+                    fragment. Off by default: the link and key are meant to
+                    travel separately.
+      --revoke UUID delete a secret that has not been opened yet, by its uuid.
+                    Needs no auth on this instance. A link that was already read
+                    or expired also answers 404, so treat this as best-effort
+                    cleanup rather than proof of deletion.
       --check       probe the backend config and exit
   -h, --help        this text
 
 output (stdout, key=value lines)
-  url=     full link including the decryption key (single use)
-  link=    link without the key
-  key=     the decryption key
+  link=    the link, WITHOUT the key   -> send over channel A
+  key=     the decryption key          -> send over channel B, never with the link
   uuid=    secret id
   expires= absolute unix time the secret dies
+  one_time=true|false
+  url=     only with --combined: link + key as one click-through URL
 USAGE
 }
 die() { printf 'yopass-share: %s\n' "$*" >&2; exit "${2:-1}"; }
@@ -47,6 +60,8 @@ while [ $# -gt 0 ]; do
     -e|--expire) EXPIRE=${2:?}; shift 2 ;;
     --no-onetime) ONE_TIME=false; shift ;;
     --label) LABEL=${2:?}; shift 2 ;;
+    --combined) COMBINED=true; shift ;;
+    --revoke) REVOKE=${2:?}; shift 2 ;;
     --check) MODE=check; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage; die "unknown argument: $1" 2 ;;
@@ -65,6 +80,19 @@ if [ "$MODE" = check ]; then
   curl -fsS --max-time 20 "$BACKEND/config" || die "cannot reach $BACKEND" 6
   echo
   echo "frontend: $FRONT"
+  exit 0
+fi
+
+if [ -n "$REVOKE" ]; then
+  case $REVOKE in
+    *[!A-Za-z0-9-]*) die "bad uuid: $REVOKE" 2 ;;
+  esac
+  code=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' -X DELETE "$BACKEND/secret/$REVOKE")
+  case $code in
+    204) echo "revoked=$REVOKE (was still live; any unopened link is now dead)" ;;
+    404) echo "already-gone=$REVOKE (already read, expired, or wrong uuid)" ;;
+    *)   die "revoke returned HTTP $code" 5 ;;
+  esac
   exit 0
 fi
 
@@ -194,9 +222,26 @@ case $uuid in
 esac
 
 link="$FRONT/#/s/$uuid"
-printf 'url=%s/%s\n' "$link" "$key"
+# Link and key are printed as separate, clearly delimited pieces: whoever relays
+# this should send them over two different channels. The key is only ever in the
+# URL fragment, so an embedded key would defeat the point of splitting them.
 printf 'link=%s\n' "$link"
 printf 'key=%s\n' "$key"
 printf 'uuid=%s\n' "$uuid"
 printf 'expires=%s\n' "$expires_at"
 printf 'one_time=%s\n' "$ONE_TIME"
+$COMBINED && printf 'url=%s/%s\n' "$link" "$key"
+
+if [ "$ONE_TIME" = true ]; then
+  {
+    echo "Delivery notes:"
+    echo "  - Send link and key over DIFFERENT channels (e.g. chat + email, or ssh + phone)."
+    echo "  - The recipient pastes the key by hand: a mistyped key still consumes the"
+    echo "    secret (the server deletes it when it hands over the ciphertext, before"
+    echo "    decryption), so the retry the UI offers cannot work. Read the key back or"
+    echo "    send it in a copyable code block; if a typo is likely, re-share, or use"
+    echo "    --no-onetime so the link survives a mistake."
+    echo "  - The link is inert without the key, and the key is inert without the link."
+    echo "  - Link expires $(date -d "@$expires_at" '+%Y-%m-%d %H:%M %Z') if never opened."
+  } >&2
+fi
