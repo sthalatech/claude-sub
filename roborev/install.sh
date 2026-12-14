@@ -96,6 +96,38 @@ if [ "$is_hub" = no ]; then
     printf '%s\n' https://roborev-api.int.exe.xyz >"$work/url"
     install_changed 0644 "$work/url" "$conf/roborev-url"
 fi
+# A VM created before the integration existed, or one it was never attached to,
+# would queue reviews that can never reach the hub. The exe.dev integration is
+# account-wide, so any VM can repair it, and auto:all covers future VMs.
+ensure_peer_integration() {
+    exec_api() {
+        curl -fsS --max-time 20 -X POST https://exe.int.exe.xyz/exec \
+            --data-binary "$1" 2>/dev/null || true
+    }
+    show=$(exec_api "integrations show roborev-api")
+    [ -n "$show" ] || return 1  # The exe integration is unreachable from this VM.
+    case "$show" in
+        *'"name":"roborev-api"'*) ;;
+        *) return 1 ;;
+    esac
+    case "$show" in
+        *'"auto:all"'*) return 0 ;;
+    esac
+    exec_api "integrations attach roborev-api auto:all" >/dev/null
+    show=$(exec_api "integrations show roborev-api")
+    case "$show" in
+        *'"auto:all"'*) return 0 ;;
+    esac
+    return 1
+}
+if [ "$is_hub" = no ]; then
+    if ensure_peer_integration; then
+        echo "    peer integration roborev-api attached (auto:all)"
+    else
+        echo "    roborev-api is not usable from this VM; reviews cannot reach the hub" >&2
+        echo "    from any VM run: ssh exe.dev integrations attach roborev-api auto:all" >&2
+    fi
+fi
 install_changed 0755 "$dir/worker.py" /usr/local/bin/roborev-link
 install_changed 0644 "$work/claude-sub-roborev-worker.service" /etc/systemd/system/claude-sub-roborev-worker.service
 systemctl daemon-reload

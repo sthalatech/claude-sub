@@ -23,7 +23,7 @@ import tempfile
 import time
 from urllib import error, parse, request
 
-DEFAULT_URL = "https://roborev.int.exe.xyz"
+DEFAULT_URL = "https://roborev-api.int.exe.xyz"
 LOCAL_URL = "http://127.0.0.1:8000"
 URL_FILE = Path("/etc/claude-sub/roborev-url")
 TOKEN_FILE = Path("/etc/claude-sub/roborev-local-token")
