@@ -183,3 +183,31 @@ for vm in $(X ls | grep -oE '[a-z0-9-]+\.exe\.xyz' | sed 's/\.exe\.xyz//' | sort
 URLs can serve the previous commit for ~1 min after a push; re-run if a VM
 shows an old error.
 Success per VM: `setup: done` and `=== exit 0 ===`.
+
+### Lighter rollout for a files-only change
+
+A full bootstrap re-run restarts `claude-sub@*`, the register units and the
+roborev worker, which can interrupt a live session on that VM. When a change only
+**adds** files (a skill, a helper under `/usr/local/bin`), prefer a targeted
+install over ssh: fetch from a **pinned commit SHA** (immutable, so no cache
+race), `sudo install`, then verify by hash and behaviour.
+
+```sh
+BASE=https://raw.githubusercontent.com/sthalatech/claude-sub/<sha>
+curl -fsSL "$BASE/skills/<name>/<file>?cb=$RANDOM" -o /tmp/f
+sudo install -m 0755 /tmp/f /usr/local/bin/<name>
+sha256sum /usr/local/bin/<name>        # must match on every VM
+```
+
+Gotchas found doing this for `yopass-share`:
+- `~/.config/agents/skills` is root-owned, so `mkdir`/`install`/`chown` there all
+  need `sudo` (as `setup-infisical.sh` does); get `$LOGIN_GROUP` from `id -gn`.
+- Run VMs in parallel (`ssh ... &` + `wait`): sequential 15 VMs takes minutes,
+  parallel takes seconds.
+- If the probe creates a one-time secret, consume it in the same script so
+  nothing live is left behind.
+- `ls` listed two deleted VMs (`shelley`, `xterm`); confirm with
+  `X ssh <vm> 'echo ALIVE'` before treating a failure as real.
+
+The next full bootstrap re-installs the same files from `main`, so a targeted
+install is not a fork - it only runs ahead of the routine path.
