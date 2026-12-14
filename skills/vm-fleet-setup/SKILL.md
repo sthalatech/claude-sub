@@ -32,7 +32,8 @@ Pushing to `main` covers new VMs. Existing VMs need the rollout loop in
   `state_json_personal`), cleanup of legacy per-VM Ollama models, VM-to-VM ssh
   (`exe-ssh-agent.service` exposes the `exe` integration's ssh-agent;
   `~/.ssh/config` uses it for `exe.dev` and `*.exe.xyz`), GitHub PAT, Shelley
-  skills (`skills/*`).
+  skills (`skills/*`), then `roborev/install.sh` (link worker; on
+  roborev-sthala also the central hub).
 - Non-Claude model providers are **exe.dev LLM integrations**, not script
   steps: `ollama` (Ollama Cloud, attached to `auto:all`) and
   `opencode-go-<vm>` (OpenCode Go, one per VM, attached to `vm:<vm>`, created
@@ -112,6 +113,43 @@ then the user signs in once at `https://<vm>.exe.xyz:<port>/`; the login syncs t
 Add a section to `setup-infisical.sh` before `echo "setup: done"`.
 Add a skill: create `skills/<name>/SKILL.md` in the repo; setup copies every
 `skills/*` dir to `~/.config/agents/skills/`.
+
+## Account-wide integrations: attach once, `auto:all`
+
+An http-proxy or LLM integration attached to `auto:all` reaches every current
+and future VM, so a new VM needs no rollout for it. Per-VM attachments
+(`vm:<name>`) are the trap: a VM created later silently lacks the service.
+`roborev` was hit by this twice - `roborev-api` was attached to VMs one by one,
+so new VMs could never reach the review hub.
+
+- Check attachments: `curl -s -X POST https://exe.int.exe.xyz/exec --data-binary
+  'integrations show NAME'` and read `attachments`.
+- Repair: `... --data-binary 'integrations attach NAME auto:all'`. Any VM with
+  the exe integration can run this; it is account-wide.
+- Make setup self-healing: `roborev/install.sh` calls `ensure_peer_integration`,
+  which shows the integration and attaches `auto:all` when missing. Do the same
+  for any new service integration instead of attaching by hand.
+- Two `roborev` integrations exist. Only `roborev-api` (target port **8000**) works;
+  `roborev` targets 443, where nothing listens, and returns 502. The dead one
+  also carries `auto:all`, so it looks healthy at a glance.
+
+## RoboRev (commits reviewed, fixes as subagents)
+
+`roborev/install.sh` is the whole per-VM piece: it installs
+`/usr/local/bin/roborev-link` (git `post-commit` hook + systemd worker), writes
+`/etc/claude-sub/roborev-url` (`http://127.0.0.1:8000` on the hub VM,
+`https://roborev-api.int.exe.xyz` elsewhere), and makes sure `roborev-api`
+carries `auto:all`. Only `roborev-sthala` runs the hub and daemon units.
+
+Reviews happen centrally; the fix runs **locally, as a subagent of the Shelley
+conversation that made the commit**, on that same model, under the managed
+`roborev-fix` profile (read_code only). The hook records the session from
+`SHELLEY_CONVERSATION_ID`/`SHELLEY_MODEL` in its own environment, so no per-repo
+config is needed. The worker runs with a bare environment, so `ROBOREV_MODEL` is
+a fleet-wide fallback, not the normal path.
+
+Logs: `journalctl -u claude-sub-roborev-worker`. Which session and model a fix
+used: `roborev-link status`. Full design: `roborev/README.md`.
 
 ## Rules (non-negotiable)
 
