@@ -52,8 +52,15 @@ this review VM and the exe.dev model gateway. The hub receives the committed
 text patch, not a Git credential or clonal access. The local model can inspect
 source from an isolated checkout. Do not put credentials in commits or patches.
 
-`git commit` spools a job locally; review happens asynchronously. Findings are sent to the local Shelley's
-fix workflow. It proposes a patch, and the worker validates and commits it in
+`git commit` spools a job locally; review happens asynchronously. The post-commit
+hook also records the Shelley session that made the commit, so findings are
+fixed by a **subagent of that session** rather than a detached conversation:
+the fix thread stays with the work that caused the review, and a new subagent
+inherits its model and provider (falling back to the worker default only when
+that model is no longer offered). The fixer runs under the managed
+`roborev-fix` profile, which leaves it `read_code` and nothing else; commits
+made by a subagent are attributed to its top-level task. Findings are sent to
+the fix workflow. It proposes a patch, and the worker validates and commits it in
 isolation before asking RoboRev to review the combined changes. It stops when
 RoboRev reports no findings, or on a failure, lack of progress, or the iteration
 limit. Neither service pushes or updates the developer's working branch. If a
@@ -75,6 +82,7 @@ retains it on other terminal outcomes for inspection.
   show `VM - repository - commit subject`. Older clients omit the subject, so
   the hub uses changed paths and/or the revision instead.
 - Client logs: `journalctl -u claude-sub-roborev-worker -f`
+- Which session and model a fix ran on: `roborev-link status`
 - Central logs: `journalctl -u claude-sub-roborev-hub -u claude-sub-roborev-daemon`
 - Central native queue: `sudo -u roborev-hub env ROBOREV_DATA_DIR=/var/lib/roborev-hub/daemon /usr/local/bin/roborev --server unix:///var/lib/roborev-hub/roborev.sock status`
 - The install pins and verifies the upstream release checksum. Upgrade the

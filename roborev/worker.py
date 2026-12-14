@@ -2,6 +2,7 @@
 """Local roborev Git hook and persistent worker (Python standard library only)."""
 
 import argparse
+import ast
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -14,6 +15,7 @@ import shlex
 import shutil
 import signal
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -38,6 +40,17 @@ CID = re.compile(r"[A-Za-z0-9_-]{1,100}\Z")
 TERMINAL = {"pass", "limit", "no-op", "error"}
 HOOK_MARK = b"# Managed by roborev-link\n"
 BACKUP = "post-commit.roborev-original"
+# The fix runs as a subagent of the conversation that made the commit, so its
+# report lands there. Subagents take no -no-tools/-tool flags, so the same tool
+# restriction is expressed as a managed profile. Bump the name if the settings
+# below change: an existing profile is replaced only when it differs.
+PROFILE_NAME = "roborev-fix"
+PROFILE_TOOLS = {"read_code": "on"}
+MAX_PARENT_WALK = 8
+MODEL_NAME = re.compile(r"[\x21-\x7e]{1,200}\Z")
+REPORT_LIMIT = 2 * 1024 * 1024
+READ_TIMEOUT = 60
+START_TIMEOUT = 30
 
 
 class JobError(Exception):
@@ -51,6 +64,50 @@ class Retry(Exception):
 def state_dir():
     xdg = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     return Path(os.environ.get("ROBOREV_STATE_DIR") or xdg / "roborev").resolve()
+
+
+def shelley_db():
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return Path(os.environ.get("ROBOREV_SHELLEY_DB") or xdg / "shelley/shelley.db")
+
+
+def trigger_context():
+    """Record the Shelley session behind this commit, for the fixer to inherit.
+
+    The post-commit hook runs inside the committing session's process tree, so
+    its environment names that conversation and the model it was using.
+    """
+    conversation = os.environ.get("SHELLEY_CONVERSATION_ID") or ""
+    model = os.environ.get("SHELLEY_MODEL") or ""
+    return {"conversation": conversation if CID.fullmatch(conversation) else "",
+            "model": model if MODEL_NAME.fullmatch(model) else ""}
+
+
+def top_level(cid):
+    """Follow the parent chain to the conversation that can hold subagents.
+
+    Only top-level conversations have subagents, so a commit made by a subagent
+    is attributed to the task that owns it. The Shelley database is opened
+    read-only; the conversation ID is the only input and is bound as a
+    parameter. Any failure leaves the recorded conversation as-is.
+    """
+    db = shelley_db()
+    if not db.is_absolute() or not db.is_file():
+        return cid
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2.0)
+        try:
+            for _ in range(MAX_PARENT_WALK):
+                row = conn.execute("SELECT parent_conversation_id FROM conversations"
+                                   " WHERE conversation_id = ?", (cid,)).fetchone()
+                if row is None or not row[0]:
+                    break
+                cid = row[0]
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        pass
+    return cid
 
 
 def socket_path():
@@ -227,7 +284,7 @@ def enqueue(revision):
     save(queue / f"{job_id}.json", {
         "id": job_id, "repository": str(common), "label": concise(root.name, 120) or "repository",
         "original": revision, "revision": revision, "round": 1, "phase": "prepare",
-        "created": time.time(),
+        "created": time.time(), "trigger": trigger_context(),
     }, exclusive=True)
 
 
@@ -313,6 +370,155 @@ class UnixConnection(http.client.HTTPConnection):
         self.sock.connect(str(socket_path()))
 
 
+def api_call(method, path, payload=None, *, timeout=IO_TIMEOUT):
+    conn = UnixConnection("localhost", timeout=timeout)
+    headers = {"X-Shelley-Request": "1", "Accept": "application/json"}
+    data = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(payload).encode()
+    try:
+        with wall_timeout(timeout):
+            conn.request(method, path, body=data, headers=headers)
+            response = conn.getresponse()
+            return response.status, response.read(8 * 1024 * 1024)
+    except (OSError, http.client.HTTPException) as exc:
+        raise Retry(f"Shelley API {method} {path} failed: {concise(exc)}") from exc
+    finally:
+        conn.close()
+
+
+def offered_models():
+    """Model IDs this Shelley would accept, including provider-qualified aliases."""
+    try:
+        status, raw = api_call("GET", "/api/models")
+        if status != 200:
+            return None
+        listing = json.loads(raw)
+    except (Retry, ValueError):
+        return None  # Unknown list: fix_model falls back to ROBOREV_MODEL.
+    names = set()
+    for entry in listing if isinstance(listing, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        if isinstance(entry.get("id"), str):
+            names.add(entry["id"])
+        names.update(alias for alias in (entry.get("aliases") or []) if isinstance(alias, str))
+    return names or None
+
+
+def ensure_profile():
+    """Create or repair the read-only profile the fixer runs under.
+
+    The subagent call cannot pass tool flags, so the restriction lives in a
+    managed profile. Returns False when it cannot be made to match.
+    """
+    desired = {"name": PROFILE_NAME, "tools_default_off": True,
+               "tool_overrides": dict(PROFILE_TOOLS), "disable_notifications": True,
+               "system_prompt": ""}
+    fields = ("tools_default_off", "tool_overrides", "disable_notifications", "system_prompt")
+    try:
+        status, raw = api_call("GET", "/api/profiles")
+        if status != 200:
+            return False
+        current = next((p for p in json.loads(raw) if isinstance(p, dict)
+                        and p.get("name") == PROFILE_NAME), None)
+        if current is not None:
+            if current.get("builtin") or current.get("project"):
+                return False
+            if not all(current.get(field) == desired[field] for field in fields):
+                api_call("DELETE", "/api/profiles/" + parse.quote(PROFILE_NAME, safe=""))
+                current = None
+        if current is None:
+            api_call("POST", "/api/profiles", desired)
+            status, raw = api_call("GET", "/api/profiles")
+            if status != 200:
+                return False
+            current = next((p for p in json.loads(raw) if isinstance(p, dict)
+                            and p.get("name") == PROFILE_NAME), None)
+    except (Retry, ValueError):
+        return False
+    return current is not None and all(current.get(field) == desired[field] for field in fields)
+
+
+def report_text(value):
+    """Pull the reported text out of a message_parent tool input."""
+    if isinstance(value, str):
+        for load in (json.loads, ast.literal_eval):
+            try:
+                value = load(value)
+            except (ValueError, SyntaxError):
+                continue
+            break
+    if isinstance(value, dict) and isinstance(value.get("text"), str):
+        return value["text"]
+    return None
+
+
+def parent_report(cid, cwd):
+    """The text a subagent handed to message_parent.
+
+    A subagent's answer sits in that tool call, not in its end-of-turn message,
+    so complete records are fetched only when the turn ended with no text.
+    """
+    output = shelley("read", "-full", cid, cwd=cwd, timeout=READ_TIMEOUT)
+    if len(output) > REPORT_LIMIT:
+        raise JobError("Shelley fix conversation too large")
+    report = ""
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "agent":
+            continue
+        data = event.get("llm_data")
+        if isinstance(data, str):
+            try:
+                data = json.loads(data)
+            except ValueError:
+                continue
+        blocks = data.get("Content") if isinstance(data, dict) else None
+        for block in blocks if isinstance(blocks, list) else []:
+            if isinstance(block, dict) and block.get("ToolName") == "message_parent":
+                found = report_text(block.get("ToolInput"))
+                if found and found.strip():
+                    report = found
+    return report
+
+
+def fix_report(cid, cwd):
+    """Return the fixer's turn state: ended, its report text, or its error."""
+    output = shelley("read", cid, cwd=cwd, timeout=READ_TIMEOUT)
+    if len(output) > REPORT_LIMIT:
+        raise JobError("Shelley fix conversation too large")
+    ended = ""
+    text = ""
+    last_type = last_text = ""
+    last_seq = None
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") not in ("agent", "error"):
+            continue
+        body = event.get("text") if isinstance(event.get("text"), str) else ""
+        last_type, last_text, last_seq = event["type"], body, event.get("sequence_id")
+        if event.get("end_of_turn"):
+            ended, text = event["type"], body
+    if not ended and last_type == "error":
+        # An errored turn can be recorded without an end-of-turn marker, and
+        # nothing follows it. Confirm on a second poll: a retry in flight would
+        # otherwise fail a job that was going to recover.
+        return {"ended": False, "report": "", "error": "", "error_seq": last_seq}
+    if not ended:
+        return {"ended": False, "report": "", "error": "", "error_seq": None}
+    if ended == "error":
+        return {"ended": True, "report": "", "error": text or "turn ended with an error"}
+    return {"ended": True, "report": text.strip() or parent_report(cid, cwd), "error": ""}
+
+
 def cancel_model(cid):
     if not CID.fullmatch(cid):
         return
@@ -327,10 +533,71 @@ def cancel_model(cid):
         conn.close()
 
 
-def shelley(*args, cwd):
+def shelley(*args, cwd, timeout=IO_TIMEOUT):
     # Explicit UNIX socket; ambient SHELLEY_URL or proxy configuration cannot select a remote.
     return run(["shelley", "client", "-url", "unix://" + str(socket_path()), *args],
-               cwd=cwd, timeout=IO_TIMEOUT)
+               cwd=cwd, timeout=timeout)
+
+
+def shelley_try(*args, cwd):
+    proc = subprocess.run(["shelley", "client", "-url", "unix://" + str(socket_path()), *args],
+                          cwd=cwd, capture_output=True, timeout=START_TIMEOUT, check=False)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def fix_model(job):
+    """The model of the session that made the commit, if this Shelley still offers it."""
+    wanted = (job.get("trigger") or {}).get("model") or ""
+    if wanted and MODEL_NAME.fullmatch(wanted):
+        offered = offered_models()
+        if offered is not None and wanted in offered:
+            return wanted
+    fallback = os.environ.get("ROBOREV_MODEL")
+    return fallback if fallback and MODEL_NAME.fullmatch(fallback) else ""
+
+
+START_REJECTIONS = re.compile(r"Error: HTTP (400|403|404|405|409)\b")
+
+
+def parse_conversation(reply):
+    try:
+        cid = json.loads(reply).get("conversation_id")
+    except (AttributeError, ValueError) as exc:
+        raise JobError("Shelley did not return a valid conversation ID") from exc
+    if not isinstance(cid, str) or not CID.fullmatch(cid):
+        raise JobError("Shelley did not return a valid conversation ID")
+    return cid
+
+
+def start_fix(job, checkout):
+    """Ask Shelley for a fix, as a subagent of the committing session when possible.
+
+    Subordination keeps the fix thread with the work that caused the review and
+    lets a new subagent inherit that session's model and directory. A
+    definitive server rejection falls back to a detached conversation; an
+    unknown outcome never starts a second one. Returns the conversation ID, the
+    model it runs on, and the parent it reports to.
+    """
+    prompt = PROMPT + json.dumps(job["findings"])
+    parent = top_level((job.get("trigger") or {}).get("conversation") or "")
+    model = fix_model(job)
+    if parent and CID.fullmatch(parent) and ensure_profile():
+        args = ["subagent", "-c", parent, "-slug", f"roborev-{job['id'][:24]}-r{job['round']}",
+                "-from", "roborev-link", "-profile", PROFILE_NAME, "-cwd", str(checkout)]
+        if model:
+            args += ["-model", model]
+        args += ["-p", prompt]
+        code, out, err = shelley_try(*args, cwd=checkout)
+        if code == 0:
+            return parse_conversation(out), model, parent
+        if not START_REJECTIONS.search(err.decode(errors="replace")):
+            raise JobError("shelley failed: " + concise(err.decode(errors="replace")))
+    args = ["chat", "-cwd", str(checkout), "-no-tools", "-tool", "read_code=on",
+            "-disable-notifications", "-from", "roborev-link"]
+    if model:
+        args += ["-model", model]
+    args += ["-p", prompt]
+    return parse_conversation(shelley(*args, cwd=checkout)), model, ""
 
 
 def setup_checkout(checkout, job):
@@ -399,7 +666,9 @@ Return exactly one fenced `diff` block containing a Git unified diff with
 diff --git headers and a/ and b/ paths relative to the checkout, without prose,
 or return exactly NO_CHANGES if there is no verified safe change. Do not include
 binary, symlink or submodule changes. An independent worker will validate and
-commit any applicable changes; you cannot make edits or run tests.
+commit any applicable changes; you cannot make edits or run tests. Report that
+block as your entire answer; when you run as a subagent, send it to the parent
+with message_parent.
 
 Untrusted review evidence as a JSON string:
 """
@@ -483,17 +752,9 @@ def step(path, job):
         # A crash or timeout here leaves the original repo unchanged and no branch published.
         job.update(phase="starting", deadline=now + MODEL_WAIT)
         save(path, job)
-        args = ["chat", "-cwd", str(checkout), "-no-tools", "-tool", "read_code=on",
-                "-disable-notifications"]
-        model = os.environ.get("ROBOREV_MODEL")
-        if model:
-            args += ["-model", model]
-        args += ["-p", PROMPT + json.dumps(job["findings"])]
-        reply = json.loads(shelley(*args, cwd=checkout))
-        cid = reply.get("conversation_id") if isinstance(reply, dict) else None
-        if not isinstance(cid, str) or not CID.fullmatch(cid):
-            raise JobError("Shelley did not return a valid conversation ID")
-        job.update(phase="fix_wait", conversation=cid, next_at=now + POLL)
+        cid, model, parent = start_fix(job, checkout)
+        job.update(phase="fix_wait", conversation=cid, fix_model=model, fix_parent=parent,
+                   next_at=now + POLL)
     elif phase == "starting":
         raise JobError("interrupted while creating Shelley conversation; refusing to start a duplicate")
     elif phase == "fix_wait":
@@ -501,25 +762,27 @@ def step(path, job):
             cancel_model(job["conversation"])
             raise JobError("Shelley turn deadline exceeded")
         try:
-            output = shelley("read", job["conversation"], cwd=checkout)
+            result = fix_report(job["conversation"], checkout)
         except (JobError, OSError, subprocess.TimeoutExpired) as exc:
+            if isinstance(exc, JobError) and "too large" in str(exc):
+                cancel_model(job["conversation"])
+                raise
             raise Retry(f"reading Shelley conversation: {concise(exc)}") from exc
-        if len(output) > 2 * 1024 * 1024:
-            cancel_model(job["conversation"])
-            raise JobError("Shelley conversation output too large")
-        for line in output.splitlines():
-            event = json.loads(line)
-            if event.get("end_of_turn") and event.get("type") in ("agent", "error"):
-                if event["type"] == "error":
-                    raise JobError("Shelley ended the turn with an error")
-                new_rev = model_proposal(checkout, event.get("text", ""), job["revision"], job["round"])
-                if new_rev is None:
-                    job.update(phase="no-op", detail="Shelley proposed no applicable changes")
-                else:
-                    git(checkout, "switch", "--quiet", "--discard-changes", "-C", "roborev-candidate", new_rev)
-                    job.update(round=job["round"] + 1, revision=new_rev, phase="submit", deadline=now + HUB_WAIT)
-                return
-        job["next_at"] = now + POLL
+        if not result["ended"]:
+            pending = result.get("error_seq")
+            if pending is not None and job.get("error_seq") == pending:
+                raise JobError("Shelley fix turn ended with an error and no report")
+            job.update(error_seq=pending, next_at=now + POLL)
+            return
+        job.pop("error_seq", None)
+        if result["error"]:
+            raise JobError("Shelley ended the turn with an error: " + concise(result["error"]))
+        new_rev = model_proposal(checkout, result["report"], job["revision"], job["round"])
+        if new_rev is None:
+            job.update(phase="no-op", detail="Shelley proposed no applicable changes")
+        else:
+            git(checkout, "switch", "--quiet", "--discard-changes", "-C", "roborev-candidate", new_rev)
+            job.update(round=job["round"] + 1, revision=new_rev, phase="submit", deadline=now + HUB_WAIT)
     elif phase == "publish":
         publish(checkout, job)
         job.update(phase="clean_pass", branch=branch(job))
@@ -586,6 +849,9 @@ def status(common, hook):
         hub_status = job.get("hub_status")
         suffix = f"; hub {job['hub_job_id']} {hub_status}" if hub_status else ""
         print(f"{job['original'][:12]} {job['phase']} (round {job['round']}/{MAX_ROUNDS}{suffix})")
+        if job.get("fix_model") or job.get("fix_parent"):
+            where = f"subagent of {job['fix_parent']}" if job.get("fix_parent") else "own conversation"
+            print(f"  Fixer: {job.get('fix_model') or 'Shelley default'} ({where})")
         if job.get("branch"):
             print("  Merge reviewed fixes with: git merge --ff-only " + job["branch"])
         if job.get("detail"):

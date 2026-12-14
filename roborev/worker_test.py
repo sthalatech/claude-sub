@@ -66,6 +66,30 @@ class ReviewTests(unittest.TestCase):
     def checkout(self, job):
         return self.state / "worktrees" / job["id"]
 
+    def set_trigger(self, path, trigger):
+        job = json.loads(path.read_bytes())
+        job["trigger"] = trigger
+        path.write_bytes(json.dumps(job).encode() + b"\n")
+
+    proposal = ("```diff\ndiff --git a/code.txt b/code.txt\n--- a/code.txt\n"
+                "+++ b/code.txt\n@@ -1 +1 @@\n-introduced\n+fixed\n```")
+
+    def fake_read(self, *args, cwd=None, timeout=None):
+        # The first poll finds the turn still running. `read CID` then says it
+        # ended with no text, as a subagent's does; `read -full CID` carries the
+        # proposal in its message_parent call.
+        if not getattr(self, "reads", 0):
+            self.reads = 1
+            return json.dumps(dict(type="agent", end_of_turn=False)).encode() + b"\n"
+        ended = json.dumps(dict(type="agent", end_of_turn=True, sequence_id=3))
+        if "-full" in args:
+            block = dict(Type=5, ToolName="message_parent",
+                         ToolInput={"end_turn": True, "text": self.proposal})
+            full = json.dumps(dict(type="agent", sequence_id=3, end_of_turn=False,
+                                   llm_data={"Content": [block]}))
+            return (ended + "\n").encode() + (full + "\n").encode()
+        return (ended + "\n").encode()
+
     def test_fix_rereview_and_publish_using_mock_http_and_shelley(self):
         requests = []
         secret = "test-local-token"
@@ -98,18 +122,21 @@ class ReviewTests(unittest.TestCase):
             token_file = self.root / "token"
             url_file.write_text(url)
             token_file.write_text(secret)
-            proposal = "```diff\ndiff --git a/code.txt b/code.txt\n--- a/code.txt\n+++ b/code.txt\n@@ -1 +1 @@\n-introduced\n+fixed\n```"
             path = self.enqueue(self.orig)
             self.enqueue(self.orig)  # duplicate event, no duplicate job
             (self.repo / "code.txt").write_text("user uncommitted work\n")
+            trigger = {"conversation": "parent-conv", "model": "some-model@provider"}
+            self.set_trigger(path, trigger)
             try:
-                with (patch.object(worker, "LOCAL_URL", url), patch.object(worker, "URL_FILE", url_file),
-                      patch.object(worker, "TOKEN_FILE", token_file), patch.object(worker, "shelley") as model):
-                    model.side_effect = [
-                        b'{"conversation_id":"mock-id"}',
-                        b'{"type":"agent","end_of_turn":false}\n',
-                        json.dumps(dict(type="agent", end_of_turn=True, text=proposal)).encode(),
-                    ]
+                with (patch.object(worker, "top_level", lambda cid: cid),
+                      patch.object(worker, "LOCAL_URL", url),
+                      patch.object(worker, "URL_FILE", url_file),
+                      patch.object(worker, "TOKEN_FILE", token_file),
+                      patch.object(worker, "ensure_profile", lambda: True),
+                      patch.object(worker, "offered_models", lambda: {trigger["model"]}),
+                      patch.object(worker, "shelley_try") as start,
+                      patch.object(worker, "shelley", self.fake_read)):
+                    start.return_value = (0, b'{"conversation_id":"mock-id","slug":"roborev-x"}', b"")
                     wait = self.advance(path, 4)
                     self.assertEqual(wait["phase"], "fix_wait")
                     self.assertEqual(wait["conversation"], "mock-id")
@@ -117,10 +144,17 @@ class ReviewTests(unittest.TestCase):
                     done = self.advance(path, 5)
                     self.assertEqual(done["phase"], "pass", done)
                     self.assertFalse(self.checkout(done).exists())
-                    call = model.call_args_list[0]
-                    self.assertIn("-no-tools", call.args)
-                    self.assertIn("read_code=on", call.args)
+                    call = start.call_args_list[0]
+                    self.assertEqual(call.args[0], "subagent")
+                    self.assertIn("-c", call.args)
+                    self.assertIn("parent-conv", call.args)
+                    self.assertIn("-profile", call.args)
+                    self.assertIn(worker.PROFILE_NAME, call.args)
+                    self.assertIn("-model", call.args)
+                    self.assertIn(trigger["model"], call.args)
                     self.assertIn("untrusted", call.args[-1])
+                    self.assertEqual(wait["fix_parent"], "parent-conv")
+                    self.assertEqual(done["fix_model"], trigger["model"])
             finally:
                 server.shutdown()
                 thread.join()
@@ -169,6 +203,99 @@ class ReviewTests(unittest.TestCase):
             self.assertFalse(self.checkout(done).exists())
             self.assertEqual(self.git("show-ref"), refs)
             model.assert_not_called()
+
+    def test_trigger_context_captures_committing_session(self):
+        with patch.dict(os.environ, {"SHELLEY_CONVERSATION_ID": "cParent",
+                                     "SHELLEY_MODEL": "glm-5.3@ollama",
+                                     "PATH": "/usr/bin"}):
+            path = self.enqueue(self.orig)
+        self.assertEqual(json.loads(path.read_bytes())["trigger"],
+                         {"conversation": "cParent", "model": "glm-5.3@ollama"})
+        # Junk from another process's environment must not reach the CLI flags.
+        with patch.dict(os.environ, {"SHELLEY_CONVERSATION_ID": "../etc x",
+                                     "SHELLEY_MODEL": "bad\nmodel"}, clear=False):
+            self.assertEqual(worker.trigger_context(), {"conversation": "", "model": ""})
+
+    def test_start_fix_prefers_subagent_and_keeps_model(self):
+        job = {"id": "f" * 64, "round": 1, "findings": "x",
+               "trigger": {"conversation": "cParent", "model": "glm-5.3@ollama"}}
+        start = patch.object(worker, "shelley_try",
+                             return_value=(0, b'{"conversation_id":"cSub"}', b""))
+        with (patch.object(worker, "ensure_profile", lambda: True),
+              patch.object(worker, "offered_models", lambda: {"glm-5.3@ollama"}),
+              patch.object(worker, "top_level", lambda cid: "cTop"), start as try_):
+            self.assertEqual(worker.start_fix(job, self.repo), ("cSub", "glm-5.3@ollama", "cTop"))
+        args = try_.call_args_list[0].args
+        self.assertEqual(args[0], "subagent")
+        self.assertIn("cTop", args)
+        self.assertIn("-slug", args)
+        self.assertIn(f"roborev-{job['id'][:24]}-r1", args)
+        self.assertIn(worker.PROFILE_NAME, args)
+        self.assertIn("glm-5.3@ollama", args)
+
+    def test_start_fix_falls_back_to_detached_chat(self):
+        job = {"id": "e" * 64, "round": 2, "findings": "x",
+               "trigger": {"conversation": "cParent", "model": "gone@provider"}}
+        # The committing model is no longer offered, so no -model is passed and
+        # the server default applies; the subagent start is rejected outright.
+        with (patch.object(worker, "ensure_profile", lambda: True),
+              patch.object(worker, "offered_models", lambda: {"other@provider"}),
+              patch.object(worker, "shelley_try",
+                           return_value=(1, b"", b"Error: HTTP 409: only top-level conversations")),
+              patch.object(worker, "shelley",
+                           return_value=b'{"conversation_id":"cChat"}') as chat):
+            self.assertEqual(worker.start_fix(job, self.repo), ("cChat", "", ""))
+        args = chat.call_args_list[0].args
+        self.assertEqual(args[0], "chat")
+        self.assertIn("-no-tools", args)
+        self.assertNotIn("-model", args)
+
+    def test_start_fix_does_not_retry_an_unknown_outcome(self):
+        job = {"id": "d" * 64, "round": 1, "findings": "x",
+               "trigger": {"conversation": "cParent", "model": ""}}
+        # A timeout may have created the subagent; starting a second one is worse.
+        with (patch.object(worker, "ensure_profile", lambda: True),
+              patch.object(worker, "offered_models", lambda: set()),
+              patch.object(worker, "shelley_try",
+                           side_effect=subprocess.TimeoutExpired(["shelley"], 1))):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                worker.start_fix(job, self.repo)
+
+    def test_parent_report_parsing(self):
+        rows = [
+            json.dumps(dict(type="agent", sequence_id=3, end_of_turn=False,
+                            llm_data={"Content": [{"Type": 5, "ToolName": "message_parent",
+                                                   "ToolInput": str({"end_turn": True,
+                                                                     "text": "```diff\nx\n```"})}]})),
+            json.dumps(dict(type="agent", sequence_id=4, end_of_turn=True, text="")),
+        ]
+        with patch.object(worker, "shelley", return_value=("\n".join(rows)).encode()):
+            self.assertEqual(worker.parent_report("cX", "."), "```diff\nx\n```")
+            result = worker.fix_report("cX", ".")
+        self.assertTrue(result["ended"])
+        self.assertEqual(result["report"], "```diff\nx\n```")
+        self.assertEqual(result["error"], "")
+
+    def test_error_row_needs_two_polls(self):
+        # An error message with no end-of-turn marker is only treated as fatal
+        # once a second poll still shows the same sequence number.
+        row = json.dumps(dict(type="error", sequence_id=9, end_of_turn=False, text="429"))
+        with patch.object(worker, "shelley", return_value=(row + "\n").encode()):
+            first = worker.fix_report("cX", ".")
+        self.assertFalse(first["ended"])
+        self.assertEqual(first["error_seq"], 9)
+        job = {"conversation": "cX"}
+        path = self.state / "jobs" / ("c" * 64 + ".json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(json.dumps({**job, "phase": "fix_wait", "error_seq": 9,
+                                     "repository": str(self.repo / ".git"), "id": "c" * 64,
+                                     "original": self.orig, "revision": self.orig,
+                                     "round": 1, "created": time.time(),
+                                     "deadline": time.time() + 600}).encode())
+        with patch.object(worker, "shelley", return_value=(row + "\n").encode()):
+            with patch.object(worker, "POLL", 0):
+                worker.iterate(self.state)
+        self.assertEqual(json.loads(path.read_bytes())["phase"], "error")
 
     def test_reject_symlink_proposal(self):
         path = self.enqueue(self.orig)
