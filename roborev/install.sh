@@ -28,6 +28,9 @@ Type=simple
 User=$user
 Environment="HOME=$home"
 Environment="PATH=/usr/local/bin:/usr/bin:/bin"
+# Optional fleet-wide fallback for fix conversations; normally the fixer inherits
+# the model of the session that committed. See /etc/claude-sub/roborev-worker.env.
+EnvironmentFile=-$conf/roborev-worker.env
 UMask=0077
 ExecStart=/usr/local/bin/roborev-link worker
 Restart=on-failure
@@ -74,6 +77,12 @@ if [ "$is_hub" = yes ]; then
     chown root:roborev-hub "$conf/roborev-hub-token"
     install_changed 0644 "$dir/hub.py" "$lib/hub.py"
     install_changed 0755 "$dir/hub_agent.py" "$lib/hub_agent.py"
+    install_changed 0755 "$dir/hub_model.py" /usr/local/bin/roborev-hub-model
+    # Review model and gateway live here; roborev-hub-model edits them and the
+    # daemon reads them on start. Created empty so the unit's EnvironmentFile
+    # is valid, and never overwritten: a chosen model survives reinstalls.
+    [ -f "$conf/roborev-hub.env" ] || printf '%s\n' '# Set with: sudo roborev-hub-model set <model> [--opencode]' >"$conf/roborev-hub.env"
+    chmod 0644 "$conf/roborev-hub.env"
     install_changed 0644 "$dir/hub.toml" "$conf/roborev-hub.toml"
     for unit in claude-sub-roborev-hub.service claude-sub-roborev-daemon.service; do
         install_changed 0644 "$dir/$unit" "/etc/systemd/system/$unit"
@@ -129,6 +138,11 @@ if [ "$is_hub" = no ]; then
     fi
 fi
 install_changed 0755 "$dir/worker.py" /usr/local/bin/roborev-link
+if [ ! -f "$conf/roborev-worker.env" ]; then
+    printf '%s\n' '# ROBOREV_MODEL=<id> forces one model for every fix conversation.' \
+        '# Leave unset to use the model of the session that made the commit.' >"$work/worker.env"
+    install_changed 0644 "$work/worker.env" "$conf/roborev-worker.env"
+fi
 install_changed 0644 "$work/claude-sub-roborev-worker.service" /etc/systemd/system/claude-sub-roborev-worker.service
 systemctl daemon-reload
 systemctl enable claude-sub-roborev-worker.service
