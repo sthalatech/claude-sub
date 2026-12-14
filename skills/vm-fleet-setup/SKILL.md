@@ -27,7 +27,7 @@ Pushing to `main` covers new VMs. Existing VMs need the rollout loop in
   and runs it. So **pushing to `main` is the whole deploy** for new VMs; nothing
   to re-register.
 - `setup-infisical.sh` installs, in order: `/etc/claude-sub/infisical.env`,
-  `vm-secret` + `vm-git-credential`, claude-sub org instance (port 8788,
+  `vm-secret` + `vm-git-credential` + `yopass-share`, claude-sub org instance (port 8788,
   secret `/claude-sub/v2/state_json`), personal instance (8789,
   `state_json_personal`), cleanup of legacy per-VM Ollama models, VM-to-VM ssh
   (`exe-ssh-agent.service` exposes the `exe` integration's ssh-agent;

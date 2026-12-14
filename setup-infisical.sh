@@ -56,6 +56,9 @@ $SUDO chmod 0640 /etc/claude-sub/infisical.env
 
 $SUDO install -m 0755 "$DIR/vm-secret" /usr/local/bin/vm-secret
 $SUDO install -m 0755 "$DIR/vm-git-credential" /usr/local/bin/vm-git-credential
+# Secret sharing (see skills/yopass-share): encrypts locally, uploads a one-time
+# secret to share.yopass.se, prints the URL and the decryption key.
+$SUDO install -m 0755 "$DIR/skills/yopass-share/yopass-share" /usr/local/bin/yopass-share
 
 echo "setup: claude-sub"
 $SUDO sh "$DIR/install.sh" --infisical

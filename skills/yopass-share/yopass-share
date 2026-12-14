@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# Share a secret through Yopass: encrypt locally, upload as one-time, print URL + key.
+#
+#   echo "TOKEN=***" | yopass-share
+#   yopass-share -f ~/.ssh/id_ed25519
+#   printf 'user:pass' | yopass-share --expire 3600 --label "staging db"
+#   yopass-share --check          # confirm the backend is reachable/usable
+#
+# Exit codes: 0 ok, 2 usage, 3 missing dependency, 4 encryption failed,
+#             5 upload rejected, 6 network error.
+set -euo pipefail
+
+BACKEND=${YOPASS_BACKEND:-https://api2.yopass.se}
+FRONT=${YOPASS_FRONT:-https://share.yopass.se}
+EXPIRE=86400            # 1 day: the default the owner asked for
+ONE_TIME=true
+LABEL=""
+FILE=""
+MODE=create
+
+usage() {
+  sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+  cat >&2 <<'USAGE'
+
+options
+  -f, --file PATH   read the secret from PATH instead of stdin
+  -e, --expire SEC  lifetime in seconds; this backend only accepts
+                    3600, 86400 and 604800 (default 86400 = 1 day)
+      --no-onetime  keep the secret readable until it expires (default: one-time)
+      --label TEXT  optional label, enables a read receipt
+      --check       probe the backend config and exit
+  -h, --help        this text
+
+output (stdout, key=value lines)
+  url=     full link including the decryption key (single use)
+  link=    link without the key
+  key=     the decryption key
+  uuid=    secret id
+  expires= absolute unix time the secret dies
+USAGE
+}
+die() { printf 'yopass-share: %s\n' "$*" >&2; exit "${2:-1}"; }
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    -f|--file) FILE=${2:?}; shift 2 ;;
+    -e|--expire) EXPIRE=${2:?}; shift 2 ;;
+    --no-onetime) ONE_TIME=false; shift ;;
+    --label) LABEL=${2:?}; shift 2 ;;
+    --check) MODE=check; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage; die "unknown argument: $1" 2 ;;
+  esac
+done
+
+for dep in gpg curl openssl; do
+  command -v "$dep" >/dev/null 2>&1 || die "missing dependency: $dep" 3
+done
+JSON_TOOL=""
+command -v jq >/dev/null 2>&1 && JSON_TOOL=jq
+[ -z "$JSON_TOOL" ] && command -v python3 >/dev/null 2>&1 && JSON_TOOL=python3
+[ -n "$JSON_TOOL" ] || die "need jq or python3 to build/parse JSON" 3
+
+if [ "$MODE" = check ]; then
+  curl -fsS --max-time 20 "$BACKEND/config" || die "cannot reach $BACKEND" 6
+  echo
+  echo "frontend: $FRONT"
+  exit 0
+fi
+
+# ---- read the secret --------------------------------------------------------
+if [ -n "$FILE" ]; then
+  [ -r "$FILE" ] || die "cannot read $FILE" 2
+  secret_source=$FILE
+else
+  [ -t 0 ] && { usage; die "no secret on stdin (use -f PATH or pipe it in)" 2; }
+  secret_source=-
+fi
+
+# One-time means the link dies on first view, so verify locally that the
+# ciphertext decrypts before handing it over.
+tmp=$(mktemp -d) || die "mktemp failed"
+# Preserve the script's own status: a failing cleanup command (rmdir on a directory
+# still holding gpg's private-keys-v1.d) would otherwise leak exit 1 on success.
+cleanup() {
+  rc=$?
+  find "$tmp" -type f -exec shred -u {} + 2>/dev/null
+  rm -rf "$tmp"
+  exit "$rc"
+}
+trap cleanup EXIT
+chmod 700 "$tmp"
+gnupg_home=$tmp/gnupg
+mkdir -m 700 "$gnupg_home"
+
+key=$(openssl rand -hex 12)
+cipher=$tmp/message.asc
+gpg_args=(--batch --quiet --yes --pinentry-mode loopback
+          --passphrase "$key" --symmetric --cipher-algo AES256
+          --s2k-mode 3 --s2k-digest-algo SHA512 --s2k-count 65011712
+          --armor --output "$cipher")
+
+if [ "$secret_source" = - ]; then
+  gpg --homedir "$gnupg_home" "${gpg_args[@]}" 2>"$tmp/enc.err" \
+    || die "gpg encryption failed: $(tr '\n' ' ' <"$tmp/enc.err")" 4
+else
+  gpg --homedir "$gnupg_home" "${gpg_args[@]}" "$secret_source" 2>"$tmp/enc.err" \
+    || die "gpg encryption failed: $(tr '\n' ' ' <"$tmp/enc.err")" 4
+fi
+[ -s "$cipher" ] || die "empty ciphertext" 4
+
+gpg --homedir "$gnupg_home" --batch --quiet --yes --pinentry-mode loopback \
+    --passphrase "$key" --decrypt "$cipher" >"$tmp/verify.bin" 2>/dev/null \
+  || die "local decrypt check failed" 4
+# verify.bin is the recovered plaintext: catches empty stdin as well as a corrupt
+# ciphertext, and proves the key works before the one-time link is spent.
+[ -s "$tmp/verify.bin" ] || die "secret is empty; nothing uploaded" 2
+if [ "$secret_source" != - ]; then
+  cmp -s "$secret_source" "$tmp/verify.bin" \
+    || die "roundtrip mismatch: ciphertext does not decrypt to the input file" 4
+fi
+
+# ---- upload -----------------------------------------------------------------
+expires_at=$(( $(date +%s) + EXPIRE ))
+
+# This deployment pins ALLOW_CUSTOM_EXPIRATION=false, so only preset lifetimes are
+# accepted. Ask the backend which those are, and fail locally (never uploading the
+# secret) on a typo rather than after encrypting.
+cfg=$tmp/config.json
+if curl -fsS --max-time 20 "$BACKEND/config" >"$cfg" 2>/dev/null; then
+  field() {
+    # NOT `.k // empty`, which would drop legitimate false/0 values.
+    if [ "$JSON_TOOL" = jq ]; then
+      jq -r --arg k "$1" 'if has($k) then .[$k] else "" end' "$cfg"
+    else
+      python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));k=sys.argv[2];v=d.get(k);print("" if v is None else v)' "$cfg" "$1"
+    fi
+  }
+  custom=$(field ALLOW_CUSTOM_EXPIRATION)
+  if [ "$custom" = false ]; then
+    # Same preset list the frontend offers, plus this backend's own default.
+    presets="$(field DEFAULT_EXPIRY) 3600 86400 604800"
+    ok=false
+    for p in $presets; do
+      case $p in ('' | *[!0-9]*) continue ;; esac
+      [ "$p" = "$EXPIRE" ] && ok=true
+    done
+    $ok || die "expiration ${EXPIRE}s is not a preset on this backend (use one of: $(echo "$presets" | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -un | tr '\n' ' '))" 2
+  else
+    min=$(field MIN_EXPIRATION); max=$(field MAX_EXPIRATION)
+    { [ "$EXPIRE" -ge "${min:-60}" ] && [ "$EXPIRE" -le "${max:-7776000}" ]; } \
+      || die "expiration ${EXPIRE}s is outside the allowed range ${min}-${max}s" 2
+  fi
+fi
+
+body=$tmp/body.json
+if [ "$JSON_TOOL" = jq ]; then
+  # the armored PGP block must be JSON-escaped (newlines and all): -Rs does it
+  jq -Rs --argjson e "$EXPIRE" --argjson o "$ONE_TIME" --arg l "$LABEL" \
+     '{message:., expiration:$e, one_time:$o}
+      + (if $l == "" then {} else {label:$l, receipt:true} end)' \
+     <"$cipher" >"$body"
+else
+  EXPIRE=$EXPIRE ONE_TIME=$ONE_TIME LABEL=$LABEL python3 - "$cipher" <<'PY' >"$body"
+import json, os, sys
+b = {"message": open(sys.argv[1]).read(),
+     "expiration": int(os.environ["EXPIRE"]),
+     "one_time": os.environ["ONE_TIME"] == "true"}
+if os.environ.get("LABEL"):
+    b["label"] = os.environ["LABEL"]
+    b["receipt"] = True
+print(json.dumps(b))
+PY
+fi
+
+resp=$tmp/resp.json
+http=$(curl -sS --max-time 60 -o "$resp" -w '%{http_code}' \
+        -X POST "$BACKEND/create/secret" \
+        -H 'Content-Type: application/json' \
+        --data-binary "@$body" 2>"$tmp/curl.err") \
+  || die "upload failed: $(tr '\n' ' ' <"$tmp/curl.err")" 6
+
+get_field() {
+  if [ "$JSON_TOOL" = jq ]; then jq -r ".${1} // empty" "$resp"
+  else python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get(sys.argv[2]) or "")' "$resp" "$1"; fi
+}
+case $http in
+  2??) ;;
+  *) die "backend returned HTTP $http: $(head -c 300 "$resp")" 5 ;;
+esac
+uuid=$(get_field message)
+case $uuid in
+  '' | *[!A-Za-z0-9-]*) die "backend returned no secret id: $(head -c 300 "$resp")" 5 ;;
+esac
+
+link="$FRONT/#/s/$uuid"
+printf 'url=%s/%s\n' "$link" "$key"
+printf 'link=%s\n' "$link"
+printf 'key=%s\n' "$key"
+printf 'uuid=%s\n' "$uuid"
+printf 'expires=%s\n' "$expires_at"
+printf 'one_time=%s\n' "$ONE_TIME"
