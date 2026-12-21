@@ -137,6 +137,8 @@ for d in "$DIR"/skills/*/; do
 	$SUDO chown -R "$LOGIN_USER:$LOGIN_GROUP" "$LOGIN_HOME/.config/agents/skills/$n"
 	echo "    skill: $n"
 done
+echo "setup: response style in AGENTS.md (loads every conversation)"
+$SUDO sh "$DIR/shelley/install-response-style.sh" || echo "    response-style install failed (continuing)" >&2
 echo "setup: VM-to-VM ssh (exe integration agent)"
 # The account's "exe" integration (auto:all) serves an ssh-agent whose key is
 # registered to the account; expose it as a socket so plain
