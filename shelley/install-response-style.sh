@@ -1,15 +1,16 @@
 #!/bin/sh
-# Make Shelley's reply format (concise + lettered/numbered + carried-forward
-# numbering) apply to every conversation on this VM, with no skill lookup needed.
+# Make Shelley's reply format (concise, lettered headings + numbered items,
+# numbering carried forward across turns) apply to every conversation on a VM.
 #
-# Two pieces, both idempotent:
-#   1. ~/.config/shelley/AGENTS.md - read into every system prompt, so the rules
-#      load unconditionally (skills only load when their description matches).
-#   2. ~/.config/agents/skills/response-style/ - the same rules as a skill, for
-#      the long form with examples.
+# Skills load on demand - a matching description is not a guarantee. So the rules
+# also go into ~/.config/shelley/AGENTS.md, which Shelley includes in every
+# system prompt. The skill stays as the long form with a worked example.
 #
-# Run as root or with sudo available: setup-infisical.sh does, and rollout uses
-# `ssh <vm> 'sudo sh -c ...'`. Safe to re-run; replaces only its own block.
+# Idempotent: re-running replaces only its own marker-wrapped block, and verifies
+# exactly one block remains. Run as root, via sudo, or from setup-infisical.sh.
+#
+# Env: CLAUDE_SUB_REPO / CLAUDE_SUB_TAG - where to fetch when no checkout exists.
+#      TARGET_HOME - install into another user's home instead of the login user's.
 set -eu
 
 DIR=$(cd "$(dirname "$0")" && pwd)
@@ -18,16 +19,22 @@ TAG=${CLAUDE_SUB_TAG:-main}
 BLOCK_SRC="$DIR/response-style-block.md"
 SKILL_SRC="$DIR/../skills/response-style/SKILL.md"
 
+SUDO=""
+[ "$(id -u)" -eq 0 ] || SUDO="sudo"
 LOGIN_USER=${SUDO_USER:-$(id -un)}
 [ "$LOGIN_USER" = root ] && LOGIN_USER=$(awk -F: '$3>=1000 && $3<65534 {print $1; exit}' /etc/passwd)
 LOGIN_GROUP=$(id -gn "$LOGIN_USER")
-LOGIN_HOME=$(getent passwd "$LOGIN_USER" | cut -d: -f6)
-SUDO=""
-[ "$(id -u)" -eq 0 ] || SUDO="sudo"
+LOGIN_HOME=${TARGET_HOME:-$(getent passwd "$LOGIN_USER" | cut -d: -f6)}
 
-# Fetch from a pinned ref if the repo checkout is not present (rollout path).
+WORK=""
+BLOCK=""
+cleanup() { [ -n "$WORK" ] && rm -rf "$WORK"; [ -n "$BLOCK" ] && rm -f "$BLOCK"; }
+trap cleanup EXIT INT TERM
+
+# Rollout path: no repo checkout, so fetch one (pinned ref is immutable, no cache
+# race with raw.githubusercontent.com).
 if [ ! -f "$BLOCK_SRC" ]; then
-	WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+	WORK=$(mktemp -d)
 	curl -fsSL "https://github.com/$REPO/archive/$TAG.tar.gz" | tar -xz -C "$WORK"
 	ROOT=$(find "$WORK" -maxdepth 1 -mindepth 1 -type d | head -n1)
 	BLOCK_SRC="$ROOT/shelley/response-style-block.md"
@@ -38,44 +45,59 @@ AGENTS="$LOGIN_HOME/.config/shelley/AGENTS.md"
 MARK_BEGIN='<!-- claude-sub:response-style begin -->'
 MARK_END='<!-- claude-sub:response-style end -->'
 
-$SUDO mkdir -p "$LOGIN_HOME/.config/shelley"
-# Write the block once, wrapped in markers, replacing any previous version.
-# Write the block once, marker-wrapped, replacing any previous version. The
-# block file ships with a leading blank line, so concatenation stays readable.
+# Collapse trailing blank lines so appended content sits flush.
+strip_trailing_blanks() {
+	awk '{lines[NR] = $0}
+	     END {while (NR > 0 && lines[NR] ~ /^[ \t]*$/) NR--;
+	          for (i = 1; i <= NR; i++) print lines[i]}' "$1" > "$1.rs" && mv "$1.rs" "$1"
+}
+
+BLOCK=$(mktemp)
 {
-	printf '\n%s\n' "$MARK_BEGIN"
+	printf '%s\n' "$MARK_BEGIN"
 	cat "$BLOCK_SRC"
 	printf '%s\n' "$MARK_END"
-} > /tmp/response-style.block
+} > "$BLOCK"
 
+TMP=$(mktemp)
 if [ -f "$AGENTS" ]; then
-	tmp=$(mktemp)
-	# Drop our previous block, then a legacy hand-written duplicate of rule B.
+	# Keep everything except our previous block, and drop the older hand-written
+	# one-liner that this block supersedes.
 	awk -v b="$MARK_BEGIN" -v e="$MARK_END" '
-		index($0,b){skip=1;next} index($0,e){skip=0;next} !skip{print}' "$AGENTS" \
-	| grep -v 'Replies to the user: letter the headings' > "$tmp"
-	# Drop a now-empty legacy '## User preferences' heading at the end.
-	[ "$(grep -v '^[[:space:]]*$' "$tmp" | tail -n1)" = "## User preferences" ] \
-		&& sed -i '/^## User preferences$/d' "$tmp"
-	# Trim trailing blank lines before appending.
-	while [ -s "$tmp" ] && [ -z "$(tail -c 200 "$tmp" | tr -d '[:space:]')" ]; do
-		sed -i '$ { /^\s*$/d }' "$tmp"
-	done
-	cat /tmp/response-style.block >> "$tmp"
-	$SUDO install -m 0644 -o "$LOGIN_USER" -g "$LOGIN_GROUP" "$tmp" "$AGENTS"
-	rm -f "$tmp"
+		index($0, b) {skip = 1; next}
+		index($0, e) {skip = 0; next}
+		!skip {print}
+	' "$AGENTS" | grep -v 'Replies to the user: letter the headings' > "$TMP" || true
+	strip_trailing_blanks "$TMP"
+	# Its "## User preferences" heading is left dangling when that was the only
+	# preference on the VM: remove it too.
+	if [ "$(tail -n 1 "$TMP" 2>/dev/null || true)" = "## User preferences" ]; then
+		sed -i '$d' "$TMP"
+		strip_trailing_blanks "$TMP"
+	fi
+	printf '\n' >> "$TMP"
+	cat "$BLOCK" >> "$TMP"
+	printf '\n' >> "$TMP"
+	$SUDO install -m 0644 -o "$LOGIN_USER" -g "$LOGIN_GROUP" "$TMP" "$AGENTS"
 	echo "    AGENTS.md: response-style block installed"
 else
-	# Strip the leading newline for a fresh file.
-	tail -n +2 /tmp/response-style.block | $SUDO tee "$AGENTS" >/dev/null
-	$SUDO chown "$LOGIN_USER:$LOGIN_GROUP" "$AGENTS"
+	$SUDO mkdir -p "$LOGIN_HOME/.config/shelley"
+	$SUDO install -m 0644 -o "$LOGIN_USER" -g "$LOGIN_GROUP" "$BLOCK" "$AGENTS"
 	echo "    AGENTS.md: created with response-style block"
 fi
 
-# Skill copy (long form), same destination the skills loop uses.
+# Long form as a skill. Shelley reads both skill roots on these VMs, so install
+# to each: ~/.config/agents/skills (what setup-infisical.sh's skills loop fills)
+# and ~/.config/shelley (which `shelley skill ls` also reads).
 if [ -f "$SKILL_SRC" ]; then
-	$SUDO mkdir -p "$LOGIN_HOME/.config/agents/skills/response-style"
-	$SUDO install -m 0644 -o "$LOGIN_USER" -g "$LOGIN_GROUP" "$SKILL_SRC" \
-		"$LOGIN_HOME/.config/agents/skills/response-style/SKILL.md"
-	echo "    skill: response-style"
+	for skill_root in "$LOGIN_HOME/.config/agents/skills" "$LOGIN_HOME/.config/shelley"; do
+		skill_dir="$skill_root/response-style"
+		$SUDO mkdir -p "$skill_dir"
+		$SUDO install -m 0644 -o "$LOGIN_USER" -g "$LOGIN_GROUP" "$SKILL_SRC" "$skill_dir/SKILL.md"
+		echo "    skill: $skill_dir"
+	done
 fi
+
+count=$($SUDO grep -c -- "$MARK_BEGIN" "$AGENTS")
+[ "$count" = "1" ] || { echo "    expected 1 block, found $count" >&2; exit 1; }
+echo "    verified: $AGENTS"
