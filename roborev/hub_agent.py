@@ -95,7 +95,7 @@ def review(prompt):
         "model": os.environ.get("ROBOREV_HUB_MODEL") or DEFAULT_MODEL,
         "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
         "response_format": {"type": "json_object"},
-        "max_completion_tokens": 4096,
+        "max_completion_tokens": 16000,
     }).encode(), {"Content-Type": "application/json"})
     with urllib.request.build_opener(NoRedirect).open(request, timeout=135) as response:
         data = decode(response.read(256 * 1024))
