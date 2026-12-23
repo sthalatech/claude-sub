@@ -10,6 +10,36 @@ Use the instance the owner specified: **https://share.yopass.se**. The secret is
 encrypted in your shell with OpenPGP before upload; the server stores only
 ciphertext and cannot read it.
 
+## Finding the secret: never let it hit tool output
+
+Every command you run and its output are shown in the chat and stored in
+Shelley's database, so a secret that appears in tool output has already leaked,
+even if your reply only contains the Yopass link. This happened: `cat README |
+grep -i pass` printed an admin password into chat right before the secret was
+shared correctly through Yopass.
+
+- **Locate without content.** Use `grep -l` (file names), `grep -n ... | cut -d: -f1`
+  (line numbers only), or `grep -c`. Never `cat`, `less`, `head`, `sed -n Np`,
+  `grep` (without `-l`/`-c`), `env`, `printenv`, or `jq .` on anything that
+  may hold credentials: READMEs, handoff notes, `.env`, `*.conf` (`db_password`,
+  `admin_passwd`), `~/.pgpass`, `~/.netrc`, kube/cloud configs, shell history.
+- **Inspect structure with the value masked**, e.g.
+  `sed -E 's/((pass|pwd|secret|token|key)[^=:]*[=:][[:space:]]*).*/\1<redacted>/I' file`,
+  or `awk -F= '{print $1}' file` for keys only.
+- **Extract straight into the pipe or a variable**, never to stdout:
+  ```sh
+  grep -oP '^admin_passwd\s*=\s*\K.*' ~/etc/odoo.conf | yopass-share
+  P=$(awk -F: '$4=="odoo"{print $5}' ~/.pgpass); printf '%s' "$P" | yopass-share
+  ```
+  To test a credential, pass the variable to the client (`PGPASSWORD="$P" psql ...`)
+  and print only success/failure.
+- **Prefer files and secret stores.** If the secret lives in a 0600 file, use
+  `yopass-share -f <file>`. For Infisical: `vm-secret NAME | yopass-share`.
+- **If you see a secret in plaintext docs**, don't repeat it; tell the user it is
+  stored in the clear and offer to move it to a 0600 file or Infisical.
+- **If a secret did reach tool output**, say so plainly in your reply (which
+  secret, which message) and recommend rotating it. Do not hide it.
+
 ## Do it in one command
 
 `yopass-share` (installed to `/usr/local/bin` by `setup-infisical.sh`) encrypts,
@@ -99,7 +129,8 @@ Use `--combined` only when the user explicitly wants a single click-through URL
   Yopass can put it there at all. Split across two channels it is still a secret:
   it ends up in the user's clipboard, shell history, and this session's logs.
   Never put it in a commit, an issue, or a hub message.
-- **Never echo the plaintext secret** to stdout, into a commit, or into the hub
+- **Never echo the plaintext secret** to stdout (including while searching for
+  it; see "Finding the secret"), into a commit, or into the hub
   chat. Pipe it straight into `yopass-share`. If you must stage it in a variable,
   avoid `set -x` and never write it to a persistent file; the script shreds its
   own temp dir on exit.
