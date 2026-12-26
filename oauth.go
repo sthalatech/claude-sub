@@ -44,9 +44,14 @@ var (
 var httpClient = &http.Client{Timeout: 120 * time.Second}
 
 // loginSessions holds in-flight PKCE verifiers, keyed by state.
+//
+// The fields are exported with JSON tags on purpose: unexported fields marshal
+// as {}, so the persisted file reloaded as verifier-less sessions that the
+// 30-minute freshness check then dropped. A code the user had already copied
+// on claude.com became unexchangeable after any service restart.
 type loginSession struct {
-	verifier string
-	created  time.Time
+	Verifier string    `json:"verifier"`
+	Created  time.Time `json:"created"`
 }
 
 type loginStore struct {
@@ -74,11 +79,14 @@ func (l *loginStore) load() {
 		return
 	}
 	for k, v := range m {
-		if time.Since(v.created) < 30*time.Minute {
+		if time.Since(v.Created) < loginSessionTTL && v.Verifier != "" {
 			l.m[k] = v
 		}
 	}
 }
+
+// loginSessionTTL is how long a pasted code stays exchangeable.
+const loginSessionTTL = 30 * time.Minute
 
 func (l *loginStore) saveLocked() {
 	if l.path == "" {
@@ -95,42 +103,59 @@ func (l *loginStore) put(state, verifier string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for k, v := range l.m {
-		if time.Since(v.created) > 30*time.Minute {
+		if time.Since(v.Created) > loginSessionTTL {
 			delete(l.m, k)
 		}
 	}
-	l.m[state] = loginSession{verifier: verifier, created: time.Now()}
+	l.m[state] = loginSession{Verifier: verifier, Created: time.Now()}
 	l.saveLocked()
 }
 
-// take returns the verifier for a state, falling back to the only pending
-// session when the caller pasted a bare code or a state we no longer match.
+// newest returns the most recently started session, for a pasted bare code.
+func (l *loginStore) newest() (string, loginSession, bool) {
+	var (
+		bestState string
+		best      loginSession
+	)
+	for k, v := range l.m {
+		if bestState == "" || v.Created.After(best.Created) {
+			bestState, best = k, v
+		}
+	}
+	return bestState, best, bestState != ""
+}
+
+// take returns the verifier for a state. Sessions are consumed: an
+// authorization code is single-use, so a failed exchange cannot be retried
+// with the same code and the caller should start a fresh sign-in.
+//
+// A bare code (no state) falls back to the newest pending session. A state we
+// do not have does not: guessing another session's verifier would burn a
+// different code's sign-in and fail PKCE with a confusing error.
 func (l *loginStore) take(state string) (string, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if v, ok := l.m[state]; ok && time.Since(v.created) < 30*time.Minute {
+	for k, v := range l.m {
+		if time.Since(v.Created) > loginSessionTTL || v.Verifier == "" {
+			delete(l.m, k)
+		}
+	}
+	if state != "" {
+		v, ok := l.m[state]
+		if !ok {
+			return "", false
+		}
 		delete(l.m, state)
 		l.saveLocked()
-		return v.verifier, true
+		return v.Verifier, true
 	}
-	var (
-		onlyState string
-		only      loginSession
-		n         int
-	)
-	for k, v := range l.m {
-		if time.Since(v.created) > 30*time.Minute {
-			delete(l.m, k)
-			continue
-		}
-		onlyState, only, n = k, v, n+1
+	k, v, ok := l.newest()
+	if !ok {
+		return "", false
 	}
-	if n == 1 {
-		delete(l.m, onlyState)
-		l.saveLocked()
-		return only.verifier, true
-	}
-	return "", false
+	delete(l.m, k)
+	l.saveLocked()
+	return v.Verifier, true
 }
 
 func randB64(n int) (string, error) {

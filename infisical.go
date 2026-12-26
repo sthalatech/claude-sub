@@ -184,6 +184,15 @@ func (v *infisicalVault) write(value string, exists bool) error {
 			return err
 		}
 	}
+	// The caller infers "exists" from a non-empty value, so a secret that was
+	// cleared (or first created empty) sends POST and comes back as "already
+	// exists", failing every later sync. Retry it as an update.
+	if code == 400 && !exists && bytes.Contains(b, []byte("already exists")) {
+		code, b, err = v.do("PATCH", "/api/v3/secrets/raw/"+url.PathEscape(v.name), nil, body)
+		if err != nil {
+			return err
+		}
+	}
 	if code != 200 {
 		return fmt.Errorf("infisical write: HTTP %d: %.200s", code, b)
 	}

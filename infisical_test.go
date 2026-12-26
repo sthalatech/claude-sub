@@ -45,7 +45,7 @@ func fakeInfisical(t *testing.T, wantAuth string) (*httptest.Server, map[string]
 			}
 			_, exists := secrets[name]
 			if (r.Method == "POST") == exists {
-				http.Error(w, "bad method for state", 400)
+				http.Error(w, `{"message":"Secret already exists"}`, 400)
 				return
 			}
 			secrets[name] = b["secretValue"]
@@ -216,5 +216,31 @@ func TestStoreReloadsChangedStateFile(t *testing.T) {
 	s.reloadIfChanged()
 	if got := s.Snapshot().AccessToken; got != "a-2099-01-01T00:00:00Z" {
 		t.Fatalf("store kept %q", got)
+	}
+}
+
+// A cleared secret (logout writes an empty state, then something else creates
+// it again) must not wedge the vault: the first POST comes back as
+// "Secret already exists" and the sync has to recover by updating.
+func TestInfisicalVaultRecoversFromClearedSecret(t *testing.T) {
+	srv, secrets := fakeInfisical(t, "tok")
+	t.Setenv("INFISICAL_URL", srv.URL)
+	t.Setenv("INFISICAL_PROJECT_ID", "p")
+	t.Setenv("INFISICAL_TOKEN", "tok")
+
+	a := t.TempDir()
+	os.WriteFile(filepath.Join(a, "state.json"), []byte(`{"refresh_token":"r1"}`), 0o600)
+	v, _ := openVault("", a)
+	if s, err := v.Sync(false); err != nil || s != "pushed" {
+		t.Fatalf("seed sync = %q, %v", s, err)
+	}
+	secrets["state_json"] = "" // the secret exists but holds nothing
+
+	os.WriteFile(filepath.Join(a, "state.json"), []byte(`{"refresh_token":"r2"}`), 0o600)
+	if s, err := v.Sync(false); err != nil || s != "pushed" {
+		t.Fatalf("sync after the secret was cleared = %q, %v", s, err)
+	}
+	if secrets["state_json"] != `{"refresh_token":"r2"}` {
+		t.Fatalf("stored %q", secrets["state_json"])
 	}
 }

@@ -176,6 +176,7 @@ func (h *webHandler) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"Subscription": t.Subscription,
 		"Expires":      "",
 		"ExpiresSoon":  false,
+		"TokenExpired": false,
 		"Email":        emailOf(t.Account),
 		"ProxyURL":     h.proxyURL,
 		"Token":        mask(t.AccessToken),
@@ -184,6 +185,9 @@ func (h *webHandler) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if !t.ExpiresAt.IsZero() {
 		data["Expires"] = t.ExpiresAt.Local().Format("2006-01-02 15:04 MST")
 		data["ExpiresSoon"] = time.Until(t.ExpiresAt) < 10*time.Minute
+		// A stored login whose access token is already past due needs a fresh
+		// sign-in, and the sign-in card must stay reachable to do that.
+		data["TokenExpired"] = time.Until(t.ExpiresAt) < 0
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := pageTmpl.Execute(w, data); err != nil {
@@ -287,9 +291,10 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!doctype html>
   {{end}}
 </div>
 
-{{if not .LoggedIn}}
+{{if or (not .LoggedIn) .TokenExpired}}
 <div class="card">
   <h2 style="font-size:1.05rem;margin:.1rem 0 .7rem">Sign in with your Claude subscription</h2>
+  {{if .TokenExpired}}<p class="warn">Your saved login has expired, so requests fail until you sign in again.</p>{{end}}
   <ol>
     <li><a class="btn" href="/login">Log in with Claude</a> &mdash; opens claude.com in this browser.</li>
     <li>Approve the request. The page that follows shows a <code>code</code>.</li>

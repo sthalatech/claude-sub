@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const version = "0.1.0"
+const version = "0.1.1"
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
